@@ -30,6 +30,9 @@ const PUBLIC_ALLOW = [
 const PRIVATE_DISALLOW = [
   "/api/",
   "/login",
+  "/register",
+  "/forgot-password",
+  "/reset-password",
   "/monitoring",
   ...REDIRECT_ALLOWLIST_PREFIX,
 ];

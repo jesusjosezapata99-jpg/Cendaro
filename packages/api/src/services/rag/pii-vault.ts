@@ -282,7 +282,7 @@ export function generateSurrogateToken(
       .createHmac("sha256", hmacKey)
       .update(cleartextValue.replace(/[\s.-]/g, "").toUpperCase())
       .digest("hex")
-      .slice(0, 8);
+      .slice(0, 24);
     return `<PII_RIF_${hmac}>`;
   }
 
@@ -296,7 +296,7 @@ export function generateSurrogateToken(
       .createHmac("sha256", hmacKey)
       .update(cleartextValue.replace(/[\s.#-]/g, "").toUpperCase())
       .digest("hex")
-      .slice(0, 8);
+      .slice(0, 24);
     return `<PII_TAX_${hmac}>`;
   }
 
@@ -306,7 +306,7 @@ export function generateSurrogateToken(
       .createHmac("sha256", hmacKey)
       .update(cleartextValue.replace(/[\s-]+/g, "").toUpperCase())
       .digest("hex")
-      .slice(0, 8);
+      .slice(0, 24);
     return `<PII_BANK_${hmac}>`;
   }
 
@@ -316,21 +316,21 @@ export function generateSurrogateToken(
       .createHmac("sha256", hmacKey)
       .update(cleartextValue.replace(/[\s-]/g, ""))
       .digest("hex")
-      .slice(0, 8);
+      .slice(0, 24);
     return `<PII_CARD_${hmac}>`;
   }
 
   if (entityType === "fob_cost" || entityType === "fob_price") {
-    const uuid = crypto.randomUUID().slice(0, 8);
+    const uuid = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
     return `<CONF_COST_${uuid}>`;
   }
 
   if (entityType === "commercial_margin") {
-    const uuid = crypto.randomUUID().slice(0, 8);
+    const uuid = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
     return `<CONF_MARGIN_${uuid}>`;
   }
 
-  return `<PII_GEN_${crypto.randomUUID().slice(0, 8)}>`;
+  return `<PII_GEN_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}>`;
 }
 
 /**

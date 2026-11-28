@@ -5,10 +5,12 @@ import dynamic from "next/dynamic";
 
 import { Delayed } from "~/components/delayed";
 import { MfaBanner } from "~/components/mfa-banner";
+import { FirstWorkspaceOnboarding } from "~/components/onboarding/first-workspace-onboarding";
 import { GlobalSheets } from "~/components/sheets/global-sheets";
 import { Header } from "~/components/shell/header";
 import { MobileMenu } from "~/components/shell/mobile-menu";
 import { Rail } from "~/components/shell/rail";
+import { useWorkspaceResolution } from "~/components/workspace-auto-resolver";
 import { useCurrentUser } from "~/hooks/use-current-user";
 import { useWorkspace } from "~/hooks/use-workspace";
 
@@ -41,13 +43,16 @@ function PageSkeleton() {
 
 function WorkspaceGate({ children }: { children: React.ReactNode }) {
   const { isReady } = useWorkspace();
+  const { hasNoWorkspaces } = useWorkspaceResolution();
+
+  if (hasNoWorkspaces) {
+    return <FirstWorkspaceOnboarding />;
+  }
 
   // Workspace readiness derives from the cookie, which both the server
   // (layout.tsx) and the client read synchronously — so the first client
   // render always matches the SSR output and content renders immediately
-  // on every normal load. The skeleton below only appears on a genuine
-  // first-ever login (no cookie yet, WorkspaceAutoResolver still fetching)
-  // and is delayed so quick resolutions never flash (NN/g guidance).
+  // on every normal load.
   if (!isReady) {
     return (
       <Delayed>
@@ -91,22 +96,28 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const { profile } = useCurrentUser();
 
   return (
-    <div className="flex h-dvh overflow-hidden">
-      <Rail />
-      <MobileMenu
-        open={mobileMenuOpen}
-        onClose={() => setMobileMenuOpen(false)}
-        role={profile?.role ?? null}
-      />
-      <div className="flex flex-1 flex-col overflow-hidden md:ml-17.5">
-        <Header onToggleMobileMenu={() => setMobileMenuOpen((o) => !o)} />
-        <MfaBanner />
-        <main className="bg-background safe-pb flex-1 overflow-y-auto overscroll-contain px-4 [-webkit-overflow-scrolling:touch] md:px-8">
+    <div className="flex h-dvh overflow-hidden print:block print:h-auto print:overflow-visible">
+      <div className="print:hidden">
+        <Rail />
+        <MobileMenu
+          open={mobileMenuOpen}
+          onClose={() => setMobileMenuOpen(false)}
+          role={profile?.role ?? null}
+        />
+      </div>
+      <div className="flex flex-1 flex-col overflow-hidden md:ml-17.5 print:ml-0 print:block print:overflow-visible">
+        <div className="print:hidden">
+          <Header onToggleMobileMenu={() => setMobileMenuOpen((o) => !o)} />
+          <MfaBanner />
+        </div>
+        <main className="bg-background safe-pb flex-1 overflow-y-auto overscroll-contain px-4 [-webkit-overflow-scrolling:touch] md:px-8 print:overflow-visible print:p-0">
           <WorkspaceGate>{children}</WorkspaceGate>
         </main>
       </div>
-      <GlobalSheets />
-      <FloatingAiCopilot />
+      <div className="print:hidden">
+        <GlobalSheets />
+        <FloatingAiCopilot />
+      </div>
     </div>
   );
 }

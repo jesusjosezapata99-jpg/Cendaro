@@ -25,6 +25,8 @@ import { isTrustedOrigin } from "~/lib/trusted-origin";
 const MAX_BATCH_SIZE = 15;
 const MAX_PAYLOAD_BYTES = 10 * 1024 * 1024; // 10MB
 
+export const maxDuration = 60;
+
 const handler = async (incoming: Request) => {
   let req = incoming;
 

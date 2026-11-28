@@ -44,6 +44,8 @@ function LoginContent() {
   const sessionExpired =
     searchParams.get("expired") === "1" ||
     searchParams.get("reason") === "inactivity";
+  const passwordResetSuccess = searchParams.get("reset") === "1";
+  const authErrorParam = searchParams.get("authError");
   const redirectPath = sanitizeRedirectPath(searchParams.get("redirect"));
   const turnstileSiteKey = env.NEXT_PUBLIC_TURNSTILE_SITE_KEY;
 
@@ -80,7 +82,7 @@ function LoginContent() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          username,
+          identifier: username,
           password,
           ...(captchaToken ? { captchaToken } : {}),
         }),
@@ -249,6 +251,25 @@ function LoginContent() {
             </div>
           ) : null}
 
+          {passwordResetSuccess ? (
+            <div className="border-border bg-card text-foreground mb-6 flex items-center gap-2.5 border p-3 text-xs">
+              <Icons.Check className="text-foreground size-4 shrink-0" />
+              <span>
+                Contraseña actualizada correctamente. Ya puedes iniciar sesión.
+              </span>
+            </div>
+          ) : null}
+
+          {authErrorParam ? (
+            <div className="border-destructive/30 bg-destructive/10 text-destructive mb-6 flex items-center gap-2.5 border p-3 text-xs">
+              <Icons.Error className="size-4 shrink-0" />
+              <span>
+                El enlace de verificación expiró o ya fue utilizado. Inicia
+                sesión o solicita uno nuevo.
+              </span>
+            </div>
+          ) : null}
+
           {/* Error Banner */}
           {error ? (
             <div className="border-destructive/30 bg-destructive/10 text-destructive mb-6 flex items-center gap-2.5 border p-3 text-xs">
@@ -313,7 +334,7 @@ function LoginContent() {
                   htmlFor="username"
                   className="text-muted-foreground mb-1.5 block text-xs font-normal"
                 >
-                  Usuario
+                  Correo electrónico o usuario
                 </label>
                 <Input
                   id="username"
@@ -323,18 +344,26 @@ function LoginContent() {
                   onChange={(e) => setUsername(e.target.value)}
                   autoComplete="username"
                   required
-                  placeholder="Ingresa tu nombre de usuario"
+                  placeholder="nombre@tuempresa.com o tu usuario"
                   className="h-10"
                 />
               </div>
 
               <div>
-                <label
-                  htmlFor="password"
-                  className="text-muted-foreground mb-1.5 block text-xs font-normal"
-                >
-                  Contraseña
-                </label>
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="password"
+                    className="text-muted-foreground block text-xs font-normal"
+                  >
+                    Contraseña
+                  </label>
+                  <Link
+                    href="/forgot-password"
+                    className="text-muted-foreground hover:text-foreground text-xs underline underline-offset-4"
+                  >
+                    ¿Olvidaste tu contraseña?
+                  </Link>
+                </div>
                 <Input
                   id="password"
                   name="password"
@@ -379,11 +408,48 @@ function LoginContent() {
             </form>
           )}
 
+          {/* Account Creation & Commercial Inquiry Links */}
+          {!mfaStep ? (
+            <div className="border-border mt-6 space-y-2 border-t pt-5 text-center text-xs">
+              <p className="text-muted-foreground">
+                ¿Primera vez en Cendaro?{" "}
+                <Link
+                  href="/register"
+                  className="text-foreground font-medium underline underline-offset-4"
+                >
+                  Crear cuenta Starter
+                </Link>
+              </p>
+              <p className="text-muted-foreground">
+                ¿Buscas Plan Pro o Empresa con migración asistida?{" "}
+                <Link
+                  href="/contacto?plan=pro"
+                  className="text-foreground font-medium underline underline-offset-4"
+                >
+                  Hablar con ventas
+                </Link>
+              </p>
+            </div>
+          ) : null}
+
           {/* Legal Footer */}
           <div className="border-border mt-10 border-t pt-6 text-center">
             <p className="text-muted-foreground/60 text-xs leading-relaxed">
-              Al iniciar sesión, confirmas tu acceso autorizado al entorno
-              operativo de Cendaro ERP.
+              Al iniciar sesión, confirmas tu acceso autorizado conforme a los{" "}
+              <Link
+                href="/terminos"
+                className="text-muted-foreground hover:text-foreground underline underline-offset-4"
+              >
+                Términos
+              </Link>{" "}
+              y la{" "}
+              <Link
+                href="/privacidad"
+                className="text-muted-foreground hover:text-foreground underline underline-offset-4"
+              >
+                Política de privacidad
+              </Link>
+              .
             </p>
             <p className="text-muted-foreground/40 mt-3 text-[11px]">
               Cendaro © {new Date().getFullYear()} · Todos los derechos

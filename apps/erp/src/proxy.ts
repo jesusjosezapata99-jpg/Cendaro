@@ -29,15 +29,23 @@ export async function proxy(request: NextRequest) {
   ) {
     const res = NextResponse.next();
 
-    // Inject security headers on all auth API responses
-    if (pathname.startsWith("/api/auth")) {
+    // Inject security headers on all auth & public form API responses
+    if (
+      pathname.startsWith("/api/auth") ||
+      pathname.startsWith("/api/public")
+    ) {
       for (const [key, value] of Object.entries(GLOBAL_SECURITY_HEADERS)) {
         res.headers.set(key, value);
       }
     }
 
-    // Prevent search engines from indexing the login page
-    if (pathname.startsWith("/login")) {
+    // Prevent search engines from indexing auth / recovery screens
+    if (
+      pathname.startsWith("/login") ||
+      pathname.startsWith("/register") ||
+      pathname.startsWith("/forgot-password") ||
+      pathname.startsWith("/reset-password")
+    ) {
       res.headers.set("X-Robots-Tag", "noindex, nofollow");
     }
 

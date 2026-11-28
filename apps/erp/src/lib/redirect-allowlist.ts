@@ -11,12 +11,14 @@ export const REDIRECT_ALLOWLIST_PREFIX = [
   "/catalog",
   "/inventory",
   "/containers",
+  "/documents",
   "/pos",
   "/rates",
   "/pricing",
   "/orders",
   "/quotes",
   "/customers",
+  "/marketing",
   "/payments",
   "/cash-closure",
   "/delivery-notes",
@@ -30,6 +32,9 @@ export const REDIRECT_ALLOWLIST_PREFIX = [
   "/alerts",
   "/settings",
   "/reports",
+  "/onboarding",
+  "/platform-admin",
+  "/print",
 ];
 
 /**

@@ -33,6 +33,7 @@ export interface PackingListHeader {
   originCountry?: string;
   consignee?: string;
   destinationPort?: string;
+  destinationCountry?: string;
   destinationWarehouse?: string;
   containerNumber?: string;
   blNumber?: string;
@@ -191,7 +192,9 @@ export function chunkPackingList(
 
   const destination: DocumentDestination = {
     consignee: header.consignee,
-    country: header.originCountry ? "Venezuela" : undefined,
+    country:
+      header.destinationCountry ??
+      (header.originCountry ? "Venezuela" : undefined),
     port: header.destinationPort,
     warehouse: header.destinationWarehouse,
   };
@@ -876,8 +879,36 @@ export function chunkRawCommercialDocument(
     paragraphs.push(currentPara.join("\n"));
   }
 
-  // Create Master Header Chunk from first paragraph(s)
-  const headerPara = paragraphs[0] ?? rawText.substring(0, 500);
+  // Split any oversized single paragraph (e.g. a 300-row normalized table with no blank lines)
+  // along line boundaries so no chunk ever exceeds `maxChunkSizeChars`.
+  const boundedBlocks: string[] = [];
+  for (const para of paragraphs) {
+    if (para.length <= maxChunkSizeChars) {
+      boundedBlocks.push(para);
+      continue;
+    }
+    const paraLines = para.split("\n");
+    let blockAcc = "";
+    for (const pl of paraLines) {
+      const safeLine =
+        pl.length > maxChunkSizeChars ? pl.slice(0, maxChunkSizeChars) : pl;
+      if (
+        blockAcc.length > 0 &&
+        blockAcc.length + 1 + safeLine.length > maxChunkSizeChars
+      ) {
+        boundedBlocks.push(blockAcc);
+        blockAcc = safeLine;
+      } else {
+        blockAcc = blockAcc.length > 0 ? `${blockAcc}\n${safeLine}` : safeLine;
+      }
+    }
+    if (blockAcc.length > 0) {
+      boundedBlocks.push(blockAcc);
+    }
+  }
+
+  // Create Master Header Chunk from first bounded block
+  const headerPara = boundedBlocks[0] ?? rawText.substring(0, 500);
   const masterTag = `[DOCUMENTO: ${documentType.toUpperCase()} | Identificador: ${resolvedDocNumber}${controlNumbers[0] ? ` | Control: ${controlNumbers[0]}` : ""}${uniqueRifs[0] ? ` | RIF: ${uniqueRifs[0]}` : ""}]`;
 
   const summaryContent = `${masterTag}\n${headerPara}`;
@@ -896,9 +927,9 @@ export function chunkRawCommercialDocument(
     },
   });
 
-  // Level 2 chunks: chunk remaining paragraphs or lines with context tag
+  // Level 2 chunks: chunk remaining bounded blocks with context tag
   let currentChunkText = "";
-  const remainingParas = paragraphs.slice(1);
+  const remainingParas = boundedBlocks.slice(1);
 
   for (const para of remainingParas) {
     if (

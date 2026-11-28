@@ -42,6 +42,7 @@ import {
   addMoney,
   can,
   createCustomerSchema,
+  customerMarketingConsentInputSchema,
   fiscalPersonKey,
   isFiscalInvoiceReady,
   lineTotal,
@@ -49,15 +50,23 @@ import {
   normalizeFiscalId,
   orderTotals,
   PAYMENT_TERMS,
+  recordCustomerConsentInputSchema,
   subtractMoney,
   updateCustomerSchema,
 } from "@cendaro/validators";
 
 import type { WorkspaceMembership } from "../trpc";
 import {
+  applyCustomerMarketingConsent,
+  getCustomer360Dossier,
+} from "../services/crm/customer-intelligence";
+import {
   applyStockLifecycle,
   assertOrderTransition,
+  attributeOrderToCampaignIfPresent,
+  cancelInternalInvoiceOnReversal,
   createCommercialOrder,
+  ensureInternalInvoiceForOrder,
   isRevertingStatus,
   settleReceivableOnReversal,
 } from "../services/order-lifecycle";
@@ -201,6 +210,8 @@ async function assertInvoiceReadyBuyer(
 export const posCheckoutInputSchema = z.object({
   idempotencyKey: z.string().uuid().optional(),
   customerId: z.string().uuid().optional(),
+  campaignId: z.string().uuid().optional(),
+  marketingConsent: customerMarketingConsentInputSchema.optional(),
   notes: z.string().trim().max(500).optional(),
   items: z
     .array(
@@ -287,6 +298,7 @@ export const listOrdersInputSchema = z.object({
   limit: z.number().int().min(1).max(100).default(25),
   offset: z.number().int().min(0).default(0),
   cursor: z.number().int().min(0).nullish(),
+  customerId: z.string().uuid().optional(),
   search: z.string().max(256).optional(),
   status: z.enum(orderStatusEnum.enumValues).optional(),
   statuses: z.array(z.enum(orderStatusEnum.enumValues)).optional(),
@@ -355,7 +367,9 @@ export const salesRouter = createTRPCRouter({
           address: Customer.address,
           customerType: Customer.customerType,
           phone: Customer.phone,
+          phone2: Customer.phone2,
           email: Customer.email,
+          notes: Customer.notes,
           assignedVendorId: Customer.assignedVendorId,
           creditLimit: Customer.creditLimit,
           createdAt: Customer.createdAt,
@@ -435,6 +449,63 @@ export const salesRouter = createTRPCRouter({
         );
 
       return { ...customer, addresses };
+    }),
+
+  /**
+   * Complete post-sale Customer 360° dossier: Net LTV, Dual-RFM, `creditGate`,
+   * issued invoices, purchased products with replenishment velocity, orders,
+   * payments, and WORM marketing consent audit trail.
+   */
+  customer360ById: wsReadPermissionProcedure("customers", "read")
+    .input(z.object({ id: z.string().uuid() }))
+    .query(async ({ ctx, input }) => {
+      const role = ctx.workspace.role;
+      return getCustomer360Dossier(ctx.db, {
+        workspaceId: ctx.workspace.workspaceId,
+        customerId: input.id,
+        vendorId: vendorScopeId(ctx),
+        canReadReceivables: can(role, "receivables", "read"),
+        canReadOrders: can(role, "orders", "read"),
+        canReadPayments: can(role, "payments", "read"),
+      });
+    }),
+
+  recordCustomerConsent: wsPermissionProcedure("customers", "update")
+    .input(recordCustomerConsentInputSchema)
+    .mutation(async ({ ctx, input }) => {
+      const vendorId = vendorScopeId(ctx);
+      const [cust] = await ctx.db
+        .select({ id: Customer.id })
+        .from(Customer)
+        .where(
+          and(
+            eq(Customer.id, input.customerId),
+            eq(Customer.workspaceId, ctx.workspace.workspaceId),
+            vendorId ? eq(Customer.assignedVendorId, vendorId) : undefined,
+          ),
+        )
+        .limit(1);
+      if (!cust) {
+        throw new TRPCError({
+          code: "NOT_FOUND",
+          message: "Cliente no encontrado",
+        });
+      }
+      const optedIn = input.status === "opted_in";
+      await applyCustomerMarketingConsent(ctx.db, {
+        workspaceId: ctx.workspace.workspaceId,
+        customerId: input.customerId,
+        actorId: ctx.user.id,
+        consent: {
+          ...(input.channel === "email" ? { emailConsent: optedIn } : {}),
+          ...(input.channel === "whatsapp" ? { whatsappConsent: optedIn } : {}),
+          ...(input.channel === "ads_match"
+            ? { adsMatchConsent: optedIn }
+            : {}),
+          consentSource: input.source,
+        },
+      });
+      return { ok: true };
     }),
 
   addCustomerAddress: wsPermissionProcedure("customers", "update")
@@ -544,7 +615,12 @@ export const salesRouter = createTRPCRouter({
             address: input.address,
             customerType: input.customerType,
             phone: input.phone === "" ? undefined : input.phone,
+            phone2: input.phone2 === "" ? undefined : input.phone2,
             email: input.email === "" ? undefined : input.email,
+            notes: input.notes === "" ? undefined : input.notes,
+            ...(input.assignedVendorId !== undefined
+              ? { assignedVendorId: input.assignedVendorId }
+              : {}),
             creditLimit: input.creditLimit,
             creditDays: input.creditDays,
           })
@@ -557,6 +633,15 @@ export const salesRouter = createTRPCRouter({
           throw duplicateCustomerError(fiscalId.value);
         }
         throw error;
+      }
+
+      if (created && input.marketingConsent) {
+        await applyCustomerMarketingConsent(ctx.db, {
+          workspaceId: ctx.workspace.workspaceId,
+          customerId: created.id,
+          actorId: ctx.user.id,
+          consent: input.marketingConsent,
+        });
       }
 
       await logAudit(ctx.db, ctx.user, {
@@ -640,7 +725,16 @@ export const salesRouter = createTRPCRouter({
         address: input.address,
         customerType: input.customerType,
         phone: blankToNull(input.phone),
+        ...(input.phone2 !== undefined
+          ? { phone2: blankToNull(input.phone2) }
+          : {}),
         email: blankToNull(input.email),
+        ...(input.notes !== undefined
+          ? { notes: blankToNull(input.notes) }
+          : {}),
+        ...(input.assignedVendorId !== undefined
+          ? { assignedVendorId: input.assignedVendorId }
+          : {}),
         creditLimit: input.creditLimit ?? current.creditLimit,
         creditDays: input.creditDays ?? current.creditDays,
       };
@@ -662,6 +756,15 @@ export const salesRouter = createTRPCRouter({
           throw duplicateCustomerError(fiscalId.value);
         }
         throw error;
+      }
+
+      if (input.marketingConsent) {
+        await applyCustomerMarketingConsent(ctx.db, {
+          workspaceId: ctx.workspace.workspaceId,
+          customerId: current.id,
+          actorId: ctx.user.id,
+          consent: input.marketingConsent,
+        });
       }
 
       await logAudit(ctx.db, ctx.user, {
@@ -700,6 +803,9 @@ export const salesRouter = createTRPCRouter({
       const vendorId = vendorScopeId(ctx);
       if (vendorId) {
         conditions.push(eq(SalesOrder.createdBy, vendorId));
+      }
+      if (input.customerId) {
+        conditions.push(eq(SalesOrder.customerId, input.customerId));
       }
 
       // Status filters (multi-status takes precedence, fallback to single status)
@@ -785,6 +891,7 @@ export const salesRouter = createTRPCRouter({
           discount: SalesOrder.discount,
           total: SalesOrder.total,
           totalPaid: SalesOrder.totalPaid,
+          campaignId: SalesOrder.campaignId,
           createdAt: SalesOrder.createdAt,
         })
         .from(SalesOrder)
@@ -880,6 +987,7 @@ export const salesRouter = createTRPCRouter({
       z.object({
         customerId: z.string().uuid().optional(),
         channel: z.enum(salesChannelEnum.enumValues),
+        campaignId: z.string().uuid().optional(),
         notes: z.string().optional(),
         paymentTerms: z.enum(PAYMENT_TERMS).default("cash"),
         items: z
@@ -952,6 +1060,7 @@ export const salesRouter = createTRPCRouter({
 
       if (isRevertingStatus(input.status)) {
         await settleReceivableOnReversal(ctx, currentOrder);
+        await cancelInternalInvoiceOnReversal(ctx, currentOrder.id);
       }
 
       const [updated] = await ctx.db
@@ -971,6 +1080,26 @@ export const salesRouter = createTRPCRouter({
         input.status,
       );
 
+      let issuedInvoice: { id: string; invoiceNumber: string } | null = null;
+      if (input.status === "invoiced") {
+        issuedInvoice = await ensureInternalInvoiceForOrder(
+          ctx,
+          updated ?? currentOrder,
+        );
+      }
+
+      if (
+        input.status === "invoiced" ||
+        input.status === "delivered" ||
+        isRevertingStatus(input.status)
+      ) {
+        await attributeOrderToCampaignIfPresent(ctx, {
+          id: currentOrder.id,
+          customerId: currentOrder.customerId,
+          campaignId: currentOrder.campaignId,
+        });
+      }
+
       await logAudit(ctx.db, ctx.user, {
         workspaceId: ctx.workspace.workspaceId,
         action: `order.status_${input.status}`,
@@ -978,6 +1107,9 @@ export const salesRouter = createTRPCRouter({
         entityId: input.id,
         newValue: {
           status: input.status,
+          ...(issuedInvoice
+            ? { invoiceNumber: issuedInvoice.invoiceNumber }
+            : {}),
           stockDeducted:
             isClosing ||
             (currentOrder.stockDeducted && !isRevertingStatus(input.status)),
@@ -990,9 +1122,8 @@ export const salesRouter = createTRPCRouter({
   /**
    * Completes a POS sale in one transaction (every wsPermissionProcedure
    * mutation runs inside one): the order and its lines, every payment, the
-   * transition to "invoiced" with its stock deduction, and the audit trail.
-   * Any failure rolls the whole sale back, so a cashier never ends up with an
-   * order that is paid but not invoiced, or invoiced without its payments.
+   * transition to "invoiced" with its stock deduction, automatic InternalInvoice
+   * issuance, optional consent capture, and the audit trail.
    */
   checkoutPos: wsPermissionProcedure("pos", "create")
     .input(posCheckoutInputSchema)
@@ -1027,6 +1158,10 @@ export const salesRouter = createTRPCRouter({
           return {
             id: previous.entityId,
             orderNumber: cachedOrderNumber,
+            invoiceNumber:
+              typeof cached.invoiceNumber === "string"
+                ? cached.invoiceNumber
+                : null,
             status: cachedStatus,
             total: Number(cached.total ?? 0),
             totalPaid: Number(cached.totalPaid ?? 0),
@@ -1081,6 +1216,7 @@ export const salesRouter = createTRPCRouter({
           discount,
           total,
           totalPaid,
+          ...(input.campaignId ? { campaignId: input.campaignId } : {}),
           notes: input.notes ?? "POS Mostrador",
           createdBy: ctx.user.id,
         })
@@ -1149,6 +1285,41 @@ export const salesRouter = createTRPCRouter({
       const effectiveOrderNumber = invoiced?.orderNumber ?? order.orderNumber;
       const effectiveStatus = invoiced?.status ?? "invoiced";
 
+      // Automatically issue InternalInvoice + InternalInvoiceItem rows for POS sales
+      const issuedPosInvoice = await ensureInternalInvoiceForOrder(
+        ctx,
+        {
+          id: order.id,
+          orderNumber: effectiveOrderNumber,
+          customerId: input.customerId ?? null,
+          subtotal,
+          discount,
+          total,
+          notes: input.notes ?? "POS Mostrador",
+        },
+        input.items,
+      );
+
+      if (input.campaignId) {
+        await attributeOrderToCampaignIfPresent(ctx, {
+          id: order.id,
+          customerId: input.customerId ?? null,
+          campaignId: input.campaignId,
+        });
+      }
+
+      if (input.customerId && input.marketingConsent) {
+        await applyCustomerMarketingConsent(ctx.db, {
+          workspaceId: ctx.workspace.workspaceId,
+          customerId: input.customerId,
+          actorId: ctx.user.id,
+          consent: {
+            ...input.marketingConsent,
+            consentSource: "pos_checkout",
+          },
+        });
+      }
+
       await logAudit(ctx.db, ctx.user, {
         workspaceId: ctx.workspace.workspaceId,
         action: "order.pos_checkout",
@@ -1157,6 +1328,7 @@ export const salesRouter = createTRPCRouter({
         newValue: {
           idempotencyKey: input.idempotencyKey ?? null,
           orderNumber: effectiveOrderNumber,
+          invoiceNumber: issuedPosInvoice?.invoiceNumber ?? null,
           status: effectiveStatus,
           customerId: input.customerId ?? null,
           total,
@@ -1171,9 +1343,34 @@ export const salesRouter = createTRPCRouter({
         },
       });
 
+      if (issuedPosInvoice) {
+        const invNum = issuedPosInvoice.invoiceNumber;
+        ctx.afterCommit.push(async (poolDb) => {
+          try {
+            const { ingestRawDocument } = await import("../services/rag");
+            await ingestRawDocument(
+              {
+                db: poolDb,
+                workspace: { workspaceId: ctx.workspace.workspaceId },
+                user: { id: ctx.user.id },
+              },
+              {
+                documentType: "commercial_invoice",
+                documentNumber: invNum,
+                title: `Factura POS ${invNum} (${buyer?.name ?? "Consumidor Final"})`,
+                rawText: `Factura Interna POS: ${invNum}\nPedido: ${effectiveOrderNumber}\nCliente: ${buyer?.name ?? "Consumidor Final"}\nTotal USD: $${total.toFixed(2)}\nArtículos: ${input.items.length}`,
+              },
+            );
+          } catch {
+            // Non-blocking RAG auto-indexing
+          }
+        });
+      }
+
       return {
         id: order.id,
         orderNumber: effectiveOrderNumber,
+        invoiceNumber: issuedPosInvoice?.invoiceNumber ?? null,
         status: effectiveStatus,
         total,
         totalPaid,
@@ -1432,6 +1629,34 @@ export const salesRouter = createTRPCRouter({
         },
       });
 
+      if (note) {
+        const capturedNoteNum = effectiveNoteNumber;
+        const capturedRecipient = recipientName ?? "Cliente";
+        const capturedRif = recipientIdDoc ?? "";
+        const capturedAddr = deliveryAddress ?? "";
+        const capturedItemsCount = orderItems.length;
+        ctx.afterCommit.push(async (poolDb) => {
+          try {
+            const { ingestRawDocument } = await import("../services/rag");
+            await ingestRawDocument(
+              {
+                db: poolDb,
+                workspace: { workspaceId: ctx.workspace.workspaceId },
+                user: { id: ctx.user.id },
+              },
+              {
+                documentType: "delivery_note",
+                documentNumber: capturedNoteNum,
+                title: `Nota de Entrega ${capturedNoteNum} — ${capturedRecipient}`,
+                rawText: `Nota de Entrega: ${capturedNoteNum}\nPedido: ${order.orderNumber}\nDestinatario: ${capturedRecipient}${capturedRif ? ` | RIF: ${capturedRif}` : ""}\nDirección: ${capturedAddr}\nLíneas despachadas: ${capturedItemsCount}`,
+              },
+            );
+          } catch {
+            // Non-blocking RAG auto-indexing
+          }
+        });
+      }
+
       return note ? { ...note, noteNumber: effectiveNoteNumber } : note;
     }),
 
@@ -1440,6 +1665,7 @@ export const salesRouter = createTRPCRouter({
       z.object({
         limit: z.number().int().min(1).max(100).default(50),
         orderId: z.string().uuid().optional(),
+        customerId: z.string().uuid().optional(),
       }),
     )
     .query(async ({ ctx, input }) => {
@@ -1452,6 +1678,9 @@ export const salesRouter = createTRPCRouter({
       }
       if (input.orderId) {
         conditions.push(eq(InternalInvoice.orderId, input.orderId));
+      }
+      if (input.customerId) {
+        conditions.push(eq(InternalInvoice.customerId, input.customerId));
       }
 
       const invoices = await ctx.db
@@ -1587,6 +1816,32 @@ export const salesRouter = createTRPCRouter({
           itemsCount: orderItems.length,
         },
       });
+
+      if (invoice) {
+        const invNum = effectiveInvoiceNumber;
+        const invTotal = total;
+        const invItemsCount = orderItems.length;
+        ctx.afterCommit.push(async (poolDb) => {
+          try {
+            const { ingestRawDocument } = await import("../services/rag");
+            await ingestRawDocument(
+              {
+                db: poolDb,
+                workspace: { workspaceId: ctx.workspace.workspaceId },
+                user: { id: ctx.user.id },
+              },
+              {
+                documentType: "commercial_invoice",
+                documentNumber: invNum,
+                title: `Factura Interna ${invNum} (Pedido ${order.orderNumber})`,
+                rawText: `Factura Interna: ${invNum}\nPedido: ${order.orderNumber}\nSubtotal USD: $${Number(order.subtotal).toFixed(2)} | Total USD: $${Number(invTotal).toFixed(2)}\nLíneas facturadas: ${invItemsCount}`,
+              },
+            );
+          } catch {
+            // Non-blocking RAG auto-indexing
+          }
+        });
+      }
 
       return invoice
         ? { ...invoice, invoiceNumber: effectiveInvoiceNumber }

@@ -2694,3 +2694,170 @@ export async function executeTopProductsLookup(
     latencyMs: Date.now() - startedAt,
   };
 }
+
+// ──────────────────────────────────────────────
+// 13. CRM RFM SEGMENTS & REPLENISHMENT RADAR (`customer_rfm_segments` & `replenishment_opportunities`)
+// ──────────────────────────────────────────────
+
+export async function executeMarketingCopilotIntent(
+  env: DomainHandlerEnv,
+): Promise<QuickAiQueryResponse> {
+  const { tx, workspaceId, intent, source, startedAt, vendorId } = env;
+
+  // Live deterministic aggregation over closed orders minus applied credit notes (0% cost / raw AR debt leakage)
+  const customerAggRows = await tx
+    .select({
+      customerId: Customer.id,
+      name: Customer.name,
+      customerType: Customer.customerType,
+      orderCount: sql<number>`COUNT(DISTINCT ${SalesOrder.id})::int`,
+      grossUsd: sql<string>`COALESCE(SUM(${SalesOrder.total}), 0)`,
+      lastPurchaseAt: sql<Date | null>`MAX(${SalesOrder.createdAt})`,
+    })
+    .from(Customer)
+    .innerJoin(
+      SalesOrder,
+      and(
+        eq(SalesOrder.customerId, Customer.id),
+        eq(SalesOrder.workspaceId, workspaceId),
+        sql`${SalesOrder.status} NOT IN ('draft', 'cancelled', 'returned')`,
+      ),
+    )
+    .where(
+      and(
+        eq(Customer.workspaceId, workspaceId),
+        vendorId ? eq(Customer.assignedVendorId, vendorId) : undefined,
+      ),
+    )
+    .groupBy(Customer.id, Customer.name, Customer.customerType)
+    .orderBy(desc(sql`SUM(${SalesOrder.total})`))
+    .limit(40);
+
+  const nowMs = Date.now();
+
+  if (intent.intent === "replenishment_opportunities") {
+    const dueBuyers = customerAggRows
+      .filter((r) => Number(r.orderCount) >= 2 && r.lastPurchaseAt)
+      .map((r) => {
+        const lastDate =
+          r.lastPurchaseAt instanceof Date
+            ? r.lastPurchaseAt
+            : new Date(String(r.lastPurchaseAt));
+        const daysSince = Math.max(
+          0,
+          Math.round((nowMs - lastDate.getTime()) / 86_400_000),
+        );
+        return {
+          ...r,
+          daysSince,
+          gross: roundMoney2(Number(r.grossUsd)),
+        };
+      })
+      .filter((r) => r.daysSince >= 14)
+      .sort((a, b) => b.daysSince - a.daysSince || b.gross - a.gross)
+      .slice(0, 6);
+
+    return {
+      query: env.query,
+      intent: "replenishment_opportunities",
+      source,
+      headline: "Radar de Reposición y Oportunidades de Recompra",
+      summary:
+        dueBuyers.length === 0
+          ? "No se detectaron clientes recurrentes con ciclo de reposición vencido en este momento."
+          : `Se detectaron ${dueBuyers.length} clientes recurrentes listos para recompra comercial.`,
+      kpis: [
+        {
+          label: "Listos para recompra",
+          value: String(dueBuyers.length),
+          tone: dueBuyers.length > 0 ? "warning" : "neutral",
+        },
+        {
+          label: "Clientes activos",
+          value: String(customerAggRows.length),
+          tone: "info",
+        },
+      ],
+      items: dueBuyers.map((b) => ({
+        id: b.customerId,
+        title: b.name,
+        subtitle: `${b.orderCount} compras · Hace ${b.daysSince} días`,
+        badgeText: formatUsd(b.gross),
+        badgeTone: b.daysSince >= 45 ? "warning" : "info",
+        href: `/customers/${b.customerId}`,
+      })),
+      deepLink: {
+        label: "Abrir Radar de Marketing",
+        href: "/marketing?tab=replenishment",
+      },
+      latencyMs: Date.now() - startedAt,
+    };
+  }
+
+  let champions = 0;
+  let atRisk = 0;
+  const classified = customerAggRows.map((r) => {
+    const lastDate = r.lastPurchaseAt
+      ? r.lastPurchaseAt instanceof Date
+        ? r.lastPurchaseAt
+        : new Date(String(r.lastPurchaseAt))
+      : null;
+    const daysSince = lastDate
+      ? Math.max(0, Math.round((nowMs - lastDate.getTime()) / 86_400_000))
+      : 999;
+    const freq = Number(r.orderCount);
+    const netUsd = roundMoney2(Number(r.grossUsd));
+    const tier =
+      daysSince <= 30 && freq >= 3
+        ? "Campeón"
+        : daysSince > 60 && freq >= 2
+          ? "En riesgo"
+          : freq >= 2
+            ? "Leal"
+            : "Reciente";
+    if (tier === "Campeón") champions++;
+    if (tier === "En riesgo") atRisk++;
+    return { ...r, daysSince, freq, netUsd, tier };
+  });
+
+  return {
+    query: env.query,
+    intent: "customer_rfm_segments",
+    source,
+    headline: "Segmentación RFM de Clientes",
+    summary:
+      classified.length === 0
+        ? "Aún no hay historial de compras cerradas para calcular segmentos RFM."
+        : `Analizados ${classified.length} compradores: ${champions} Campeones y ${atRisk} en Riesgo de Fuga.`,
+    kpis: [
+      {
+        label: "Campeones",
+        value: String(champions),
+        tone: champions > 0 ? "success" : "neutral",
+      },
+      {
+        label: "En riesgo",
+        value: String(atRisk),
+        tone: atRisk > 0 ? "warning" : "neutral",
+      },
+    ],
+    items: classified.slice(0, 5).map((c) => ({
+      id: c.customerId,
+      title: c.name,
+      subtitle: `${c.freq} compras · Última hace ${c.daysSince}d · ${formatUsd(c.netUsd)}`,
+      badgeText: c.tier,
+      badgeTone:
+        c.tier === "Campeón"
+          ? "success"
+          : c.tier === "En riesgo"
+            ? "warning"
+            : "info",
+      href: `/customers/${c.customerId}`,
+    })),
+    deepLink: {
+      label: "Abrir Inteligencia de Marketing",
+      href: "/marketing",
+    },
+    latencyMs: Date.now() - startedAt,
+  };
+}

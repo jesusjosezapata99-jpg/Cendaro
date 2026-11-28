@@ -24,7 +24,9 @@ import {
   compileTabularRowsDeterministically,
   computeHeaderFingerprint,
   DEFAULT_IMPORT_SUMMARY_KEYWORDS,
+  isHelperWorksheetName,
   isImportSummaryOrFooterRow,
+  unrollMergedSheetRows,
 } from "@cendaro/validators";
 
 import { useTRPC } from "~/trpc/client";
@@ -269,15 +271,30 @@ export function useParseInventoryFile(): UseParseInventoryFileReturn {
 
         for (const file of files) {
           const lower = file.name.toLowerCase();
+          const isImageFile = /\.(jpg|jpeg|png|webp)$/.test(lower);
 
-          if (lower.endsWith(".pdf")) {
+          if (lower.endsWith(".pdf") || isImageFile) {
             const buffer = await file.arrayBuffer();
-            const pdfBase64 = arrayBufferToBase64(buffer);
-            const extracted = await extractDocMutation.mutateAsync({
-              targetDomain: "inventory",
-              filename: file.name,
-              pdfBase64,
-            });
+            const base64Data = arrayBufferToBase64(buffer);
+            const imageMimeType = lower.endsWith(".png")
+              ? ("image/png" as const)
+              : lower.endsWith(".webp")
+                ? ("image/webp" as const)
+                : ("image/jpeg" as const);
+            const extracted = await extractDocMutation.mutateAsync(
+              isImageFile
+                ? {
+                    targetDomain: "inventory",
+                    filename: file.name,
+                    imageBase64: base64Data,
+                    imageMimeType,
+                  }
+                : {
+                    targetDomain: "inventory",
+                    filename: file.name,
+                    pdfBase64: base64Data,
+                  },
+            );
 
             aiSummary.pdfFilesExtracted++;
 
@@ -290,8 +307,8 @@ export function useParseInventoryFile(): UseParseInventoryFileReturn {
 
             if (synRows.length > 0) {
               slices.push({
-                label: `${file.name} (PDF)`,
-                fingerprint: `pdf:${file.name}`,
+                label: `${file.name} (${isImageFile ? "Visión IA" : "PDF"})`,
+                fingerprint: `vlm:${file.name}`,
                 headers: SYNTHETIC_HEADERS,
                 headerMap: SYNTHETIC_HEADER_MAP,
                 unmapped: [],
@@ -312,7 +329,7 @@ export function useParseInventoryFile(): UseParseInventoryFileReturn {
           });
 
           const nonHelperNames = workbook.SheetNames.filter(
-            (sn) => !isHelperSheet(sn),
+            (sn) => !isHelperSheet(sn) && !isHelperWorksheetName(sn),
           );
           const sheetsToRead =
             nonHelperNames.length > 0
@@ -323,13 +340,17 @@ export function useParseInventoryFile(): UseParseInventoryFileReturn {
             const sheet = workbook.Sheets[sheetName];
             if (!sheet) continue;
 
-            const rawRows = utils
+            const initialRows = utils
               .sheet_to_json<string[]>(sheet, {
                 header: 1,
                 defval: "",
                 blankrows: false,
               })
               .map((r) => r.map((c) => String(c)));
+
+            const rawRows = sheet["!merges"]?.length
+              ? unrollMergedSheetRows(initialRows, sheet["!merges"])
+              : initialRows;
 
             if (rawRows.length < 2) continue;
             aiSummary.sheetCount++;
@@ -372,7 +393,7 @@ export function useParseInventoryFile(): UseParseInventoryFileReturn {
 
             // Zero-Template AI / Saved Fingerprint Resolution
             const sampleRows = rawRows
-              .slice(0, 25)
+              .slice(0, 30)
               .map((r) => r.slice(0, 50).map((c) => String(c).slice(0, 500)));
             const provisionalFp = computeHeaderFingerprint(sampleRows[0] ?? []);
             let inferred =

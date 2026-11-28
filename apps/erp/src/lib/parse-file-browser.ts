@@ -15,6 +15,11 @@
 // XLSX and JSZip are dynamically imported to avoid ~500KB in the main bundle.
 // They are only loaded when a user actually imports a file.
 
+import {
+  isHelperWorksheetName,
+  unrollMergedSheetRows,
+} from "@cendaro/validators";
+
 // ── Types ──────────────────────────────────────────────
 export interface BrowserImage {
   base64: string;
@@ -78,6 +83,38 @@ const MAX_CHUNK_BYTES = 2 * 1024 * 1024; // 2MB
  *   - cellStyles: false → skip style parsing
  *   - bookImages: false → skip image extraction at workbook level
  */
+/** Per-sheet chunked result preserving each worksheet's true header row */
+export interface PerSheetChunk {
+  sheetName: string;
+  rows: string[][];
+}
+
+export interface PerSheetParseResult {
+  sheetChunks: PerSheetChunk[];
+  totalRows: number;
+  totalChunks: number;
+}
+
+function detectSheetHeaderRowIndex(rows: readonly string[][]): number {
+  let bestIdx = 0;
+  let bestScore = -1;
+  const maxScan = Math.min(rows.length, 25);
+  for (let i = 0; i < maxScan; i++) {
+    const row = rows[i] ?? [];
+    const nonEmpty = row.filter((c) => c.trim().length > 0);
+    if (nonEmpty.length < 2) continue;
+    const textCells = nonEmpty.filter(
+      (c) => /[A-Za-z\u00C0-\u024F\u4E00-\u9FFF]/.test(c) && c.length <= 64,
+    ).length;
+    const score = nonEmpty.length * 2 + textCells * 3;
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
 export async function parseExcelTextOnly(file: File): Promise<string[][]> {
   const XLSX = await import("xlsx");
   const buffer = await file.arrayBuffer();
@@ -90,16 +127,30 @@ export async function parseExcelTextOnly(file: File): Promise<string[][]> {
     bookImages: false,
   });
   const allRows: string[][] = [];
+  const candidateNames = workbook.SheetNames.filter(
+    (sn) => !isHelperWorksheetName(sn),
+  );
+  const sheetNames =
+    candidateNames.length > 0
+      ? candidateNames
+      : workbook.SheetNames.slice(0, 1);
 
-  for (const sheetName of workbook.SheetNames) {
+  for (const sheetName of sheetNames) {
     const sheet = workbook.Sheets[sheetName];
     if (!sheet) continue;
-    const rows = XLSX.utils.sheet_to_json<string[]>(sheet, {
-      header: 1,
-      defval: "",
-      blankrows: false,
-    });
-    for (const row of rows) {
+    const rawRows = XLSX.utils
+      .sheet_to_json<string[]>(sheet, {
+        header: 1,
+        defval: "",
+        blankrows: false,
+      })
+      .map((row) => row.map((cell) => String(cell)));
+
+    const unrolled = sheet["!merges"]?.length
+      ? unrollMergedSheetRows(rawRows, sheet["!merges"])
+      : rawRows;
+
+    for (const row of unrolled) {
       const cleaned = row.map((cell) => String(cell).trim());
       if (cleaned.some((c) => c.length > 0)) {
         allRows.push(cleaned);
@@ -108,6 +159,87 @@ export async function parseExcelTextOnly(file: File): Promise<string[][]> {
   }
 
   return allRows;
+}
+
+/**
+ * Parses each non-helper worksheet independently with `!merges` unrolling and
+ * prepends the worksheet's ACTUAL detected header row to chunks `2..N` so multi-sheet
+ * workbooks never mix incompatible column schemas across tabs.
+ */
+export async function parseAndChunkExcelBySheet(
+  file: File,
+  maxRowsPerChunk = 3500,
+): Promise<PerSheetParseResult> {
+  const XLSX = await import("xlsx");
+  const buffer = await file.arrayBuffer();
+  const workbook = XLSX.read(buffer, {
+    type: "array",
+    cellDates: false,
+    cellFormula: false,
+    cellStyles: false,
+    // @ts-expect-error — bookImages is a valid SheetJS option but not in all type defs
+    bookImages: false,
+  });
+
+  const candidateNames = workbook.SheetNames.filter(
+    (sn) => !isHelperWorksheetName(sn),
+  );
+  const sheetNames =
+    candidateNames.length > 0
+      ? candidateNames
+      : workbook.SheetNames.slice(0, 1);
+
+  const sheetChunks: PerSheetChunk[] = [];
+  let totalRows = 0;
+
+  for (const sheetName of sheetNames) {
+    const sheet = workbook.Sheets[sheetName];
+    if (!sheet) continue;
+    const rawRows = XLSX.utils
+      .sheet_to_json<string[]>(sheet, {
+        header: 1,
+        defval: "",
+        blankrows: false,
+      })
+      .map((row) => row.map((cell) => String(cell).trim()));
+
+    const unrolled = (
+      sheet["!merges"]?.length
+        ? unrollMergedSheetRows(rawRows, sheet["!merges"])
+        : rawRows
+    ).filter((r) => r.some((c) => c.length > 0));
+
+    if (unrolled.length < 2) continue;
+    totalRows += unrolled.length;
+
+    const headerIdx = detectSheetHeaderRowIndex(unrolled);
+    const headerRow = unrolled[headerIdx];
+    const byteChunks = chunkRows(unrolled);
+
+    for (let bIdx = 0; bIdx < byteChunks.length; bIdx++) {
+      const rawChunk = byteChunks[bIdx] ?? [];
+      for (
+        let rStart = 0;
+        rStart < rawChunk.length;
+        rStart += maxRowsPerChunk
+      ) {
+        const subSlice = rawChunk.slice(rStart, rStart + maxRowsPerChunk);
+        if (subSlice.length === 0) continue;
+        const isFirstSliceOfSheet = bIdx === 0 && rStart === 0;
+        const rowsForChunk =
+          !isFirstSliceOfSheet && headerRow !== undefined
+            ? [headerRow, ...subSlice]
+            : subSlice;
+        sheetChunks.push({ sheetName, rows: rowsForChunk });
+      }
+    }
+  }
+
+  return {
+    sheetChunks,
+    totalRows,
+    totalChunks: sheetChunks.length,
+  };
 }
 
 // ── Row Chunking (Tier 2) ──────────────────────────────

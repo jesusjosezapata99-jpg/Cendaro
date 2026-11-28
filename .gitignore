@@ -16,6 +16,12 @@ plans/
 /PRODUCT.md
 /DESIGN.md
 /setup.ps1
+scripts/defender-exclusions.ps1
+scripts/ltx-2/
+scripts/landing-media/
+scripts/graphify/
+scripts/checks/prod/*.ps1
+artifacts/
 
 # ── 3. Memoria Operativa, Skills, Hooks & Configuraciones de Agentes IA ──────
 .opencode/

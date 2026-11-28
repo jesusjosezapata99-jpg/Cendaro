@@ -26,13 +26,18 @@ import {
 } from "@cendaro/validators";
 
 import {
+  convertImportAmountToUsd,
   extractItemsFromDocumentWithGemini,
   inferTabularSchema,
   lookupSavedTemplateProfile,
+  resolveCurrencyConversionFactor,
+  resolveWorkspaceImportRates,
   StructuredAiUnavailableError,
+  translateAndCategorizeImportItems,
 } from "../services/ai";
 import { RagGuardrailViolationError } from "../services/rag/guardrails";
 import { matchImportedItemsToCatalog } from "../services/rag/product-matcher";
+import { downloadWorkspaceDocumentBuffer } from "../services/rag/storage-and-queue";
 import { assertInWorkspace } from "../services/workspace-guard";
 import {
   assertMfaCompliance,
@@ -187,7 +192,8 @@ export const aiImportRouter = createTRPCRouter({
     }),
 
   /**
-   * Extracts structured line items from a PDF or unstructured document via Gemini Free Tier.
+   * Extracts structured line items from a PDF, photograph (`.jpg`/`.png`/`.webp`),
+   * or Storage-backed document (`<= 50 MB`) via Gemini Free Tier VLM + FX metadata.
    */
   extractDocumentItems: wsReadPermissionProcedure("catalog", "create")
     .input(
@@ -196,28 +202,86 @@ export const aiImportRouter = createTRPCRouter({
         filename: z.string().min(1).max(256),
         extractedText: z.string().max(120_000).optional(),
         pdfBase64: z.string().max(11_000_000).optional(),
+        imageBase64: z.string().max(14_000_000).optional(),
+        imageMimeType: z
+          .enum(["image/jpeg", "image/png", "image/webp"])
+          .optional(),
+        storagePath: z.string().max(1024).optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
       await assertDomainPermissionAndModule(ctx, input.targetDomain);
-      if (!input.extractedText?.trim() && !input.pdfBase64?.trim()) {
+
+      let pdfBase64 = input.pdfBase64;
+      let imageBase64 = input.imageBase64;
+      let imageMimeType = input.imageMimeType;
+
+      if (input.storagePath && !pdfBase64 && !imageBase64) {
+        const buf = await downloadWorkspaceDocumentBuffer(
+          input.storagePath,
+          ctx.workspace.workspaceId,
+        );
+        const lower = input.filename.toLowerCase();
+        if (lower.endsWith(".pdf")) {
+          pdfBase64 = buf.toString("base64");
+        } else {
+          imageBase64 = buf.toString("base64");
+          imageMimeType ??= lower.endsWith(".png")
+            ? "image/png"
+            : lower.endsWith(".webp")
+              ? "image/webp"
+              : "image/jpeg";
+        }
+      }
+
+      if (
+        !input.extractedText?.trim() &&
+        !pdfBase64?.trim() &&
+        !imageBase64?.trim()
+      ) {
         throw new TRPCError({
           code: "BAD_REQUEST",
           message:
-            "Se requiere texto extraído o el contenido PDF para procesar el documento",
+            "Se requiere texto extraído, PDF o imagen válida para procesar el documento",
         });
       }
 
       try {
-        return await extractItemsFromDocumentWithGemini({
+        const res = await extractItemsFromDocumentWithGemini({
           workspaceId: ctx.workspace.workspaceId,
           userId: ctx.user.id,
           filename: input.filename,
           targetDomain: input.targetDomain,
           extractedText: input.extractedText,
-          pdfBase64: input.pdfBase64,
+          pdfBase64,
+          imageBase64,
+          imageMimeType,
           poolDb: ctx.db,
         });
+
+        // Attach USD-converted costs automatically when supplier document is in CNY / VES / EUR
+        if (res.currency !== "USD") {
+          const rates = await runInWorkspaceRlsReadonly(
+            ctx.db,
+            ctx.workspace.workspaceId,
+            (tx) => resolveWorkspaceImportRates(tx, ctx.workspace.workspaceId),
+          );
+          res.items = res.items.map((it) => {
+            const conv = convertImportAmountToUsd(
+              it.unitCost,
+              res.currency,
+              rates,
+            );
+            return {
+              ...it,
+              originalUnitCost: it.unitCost,
+              exchangeRateApplied: conv.displayRate,
+              unitCost: conv.amountUsd,
+            };
+          });
+        }
+
+        return res;
       } catch (err) {
         if (err instanceof RagGuardrailViolationError) {
           throw new TRPCError({
@@ -233,6 +297,67 @@ export const aiImportRouter = createTRPCRouter({
         }
         throw err;
       }
+    }),
+
+  /**
+   * Returns active workspace exchange rates (`CNY/USD`, `VES/USD` BCV, `USD/EUR`)
+   * so Dry-Run wizards can display and allow editing foreign-currency conversion rates.
+   */
+  resolveImportCurrencyRates: wsReadPermissionProcedure("catalog", "create")
+    .input(
+      z.object({
+        targetDomain: importTargetDomainSchema.optional(),
+        currency: z.enum(["USD", "CNY", "EUR", "VES"]).default("USD"),
+        overrideRate: z.number().positive().optional(),
+      }),
+    )
+    .query(async ({ ctx, input }) => {
+      if (input.targetDomain) {
+        await assertDomainPermissionAndModule(ctx, input.targetDomain);
+      }
+      const rates = await resolveWorkspaceImportRates(
+        ctx.db,
+        ctx.workspace.workspaceId,
+      );
+      const factor = resolveCurrencyConversionFactor(
+        input.currency,
+        rates,
+        input.overrideRate,
+      );
+      return {
+        rates,
+        conversion: factor,
+      };
+    }),
+
+  /**
+   * Translates foreign (`ZH` / `EN`) product descriptions into commercial Spanish
+   * and suggests wholesale categories in batches of 60 items.
+   */
+  translateItems: wsReadPermissionProcedure("catalog", "create")
+    .input(
+      z.object({
+        targetDomain: importTargetDomainSchema.default("catalog"),
+        items: z
+          .array(
+            z.object({
+              idx: z.int().min(0),
+              name: z.string().min(1).max(512),
+              category: z.string().max(256).nullable().optional(),
+            }),
+          )
+          .min(1)
+          .max(600),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      await assertDomainPermissionAndModule(ctx, input.targetDomain);
+      return translateAndCategorizeImportItems({
+        workspaceId: ctx.workspace.workspaceId,
+        userId: ctx.user.id,
+        items: input.items,
+        poolDb: ctx.db,
+      });
     }),
 
   /**

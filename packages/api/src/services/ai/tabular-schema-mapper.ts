@@ -32,6 +32,7 @@ import {
   CANONICAL_IMPORT_FIELDS,
   compileTabularRowsDeterministically,
   computeHeaderFingerprint,
+  DEFAULT_IMPORT_SUMMARY_KEYWORDS,
   normalizeImportHeaderToken,
   parseLocalizedNumericCell,
   tabularTransformRulesSchema,
@@ -217,16 +218,7 @@ const MULTILINGUAL_HEADER_ALIASES: Readonly<
   规格: "description",
 };
 
-const DEFAULT_SUMMARY_KEYWORDS = [
-  "total",
-  "subtotal",
-  "sub-total",
-  "grand total",
-  "total general",
-  "合计",
-  "总计",
-  "小计",
-];
+const DEFAULT_SUMMARY_KEYWORDS = [...DEFAULT_IMPORT_SUMMARY_KEYWORDS];
 
 function isUndefinedTableError(err: unknown): boolean {
   const code =
@@ -817,6 +809,94 @@ export async function inferTabularSchema(params: {
       warnings,
     };
   }
+}
+
+// ──────────────────────────────────────────────
+// Batch Commercial Translator (`ZH` / `EN` -> `ES`)
+// ──────────────────────────────────────────────
+
+const batchItemTranslationZodSchema = z.object({
+  translations: z.array(
+    z.object({
+      idx: z.int().min(0),
+      name_es: z.string().min(1).max(512),
+      category_hint: z.string().max(128).nullable().default(null),
+    }),
+  ),
+});
+
+export interface TranslatableImportItemInput {
+  idx: number;
+  name: string;
+  category?: string | null;
+}
+
+export interface TranslatedImportItemOutput {
+  idx: number;
+  nameEs: string;
+  categoryHint: string | null;
+}
+
+/**
+ * Translates foreign (`ZH` / `EN`) product names into clean commercial Spanish
+ * and infers missing wholesale categories in batches of up to 60 items per call.
+ * Preserves calibers, dimensions, voltages, model numbers, and materials.
+ */
+export async function translateAndCategorizeImportItems(params: {
+  workspaceId: string;
+  userId?: string | null;
+  items: readonly TranslatableImportItemInput[];
+  fewShotText?: string;
+  poolDb?: ReturnType<typeof getDb>;
+}): Promise<TranslatedImportItemOutput[]> {
+  if (params.items.length === 0 || !isGenerativeAiConfigured()) {
+    return [];
+  }
+
+  const out: TranslatedImportItemOutput[] = [];
+  const BATCH_SIZE = 60;
+
+  for (let start = 0; start < params.items.length; start += BATCH_SIZE) {
+    const slice = params.items.slice(start, start + BATCH_SIZE);
+    try {
+      const res = await generateStructuredJson({
+        workspaceId: params.workspaceId,
+        userId: params.userId,
+        operationLabel: "import_translate_categorize",
+        systemInstruction: [
+          "Traduce al español comercial mayorista cada descripción de producto (desde mandarín o inglés) y sugiere su categoría comercial si falta.",
+          "Conserva medidas, voltajes, calibres, materiales y números de modelo intactos.",
+          params.fewShotText ?? "",
+        ]
+          .filter(Boolean)
+          .join("\n"),
+        untrustedUserText: JSON.stringify(
+          slice.map((s) => ({
+            idx: s.idx,
+            name: s.name.slice(0, 300),
+            category: s.category ?? null,
+          })),
+        ),
+        zodSchema: batchItemTranslationZodSchema,
+        poolDb: params.poolDb,
+        timeoutMs: 18_000,
+      });
+
+      for (const entry of res.data.translations) {
+        out.push({
+          idx: entry.idx,
+          nameEs: entry.name_es.trim(),
+          categoryHint: entry.category_hint?.trim()
+            ? entry.category_hint.trim()
+            : null,
+        });
+      }
+    } catch {
+      // Best-effort batch; caller keeps original names on unmapped indices
+    }
+  }
+
+  return out;
 }
 
 // ──────────────────────────────────────────────

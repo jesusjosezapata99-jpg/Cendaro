@@ -1,6 +1,7 @@
 import { aiImportRouter } from "./modules/ai-import";
 import { approvalsRouter } from "./modules/approvals";
 import { auditRouter } from "./modules/audit-router";
+import { campaignsRouter } from "./modules/campaigns";
 import { catalogRouter } from "./modules/catalog";
 import { catalogImportRouter } from "./modules/catalog-import";
 import { containerRouter } from "./modules/containers";
@@ -12,6 +13,7 @@ import { integrationsRouter } from "./modules/integrations";
 import { inventoryRouter } from "./modules/inventory";
 import { inventoryImportRouter } from "./modules/inventory-import";
 import { paymentsRouter } from "./modules/payments";
+import { platformAdminRouter } from "./modules/platform-admin";
 import { pricingRouter } from "./modules/pricing";
 import { quotesRouter } from "./modules/quotes";
 import { receivablesRouter } from "./modules/receivables";
@@ -28,6 +30,7 @@ export const appRouter = createTRPCRouter({
   users: usersRouter,
   audit: auditRouter,
   approvals: approvalsRouter,
+  campaigns: campaignsRouter,
   catalog: catalogRouter,
   catalogImport: catalogImportRouter,
   aiImport: aiImportRouter,
@@ -48,6 +51,7 @@ export const appRouter = createTRPCRouter({
   search: searchRouter,
   rag: ragRouter,
   health: healthRouter,
+  platformAdmin: platformAdminRouter,
   workspace: workspaceRouter,
 });
 

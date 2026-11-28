@@ -176,6 +176,12 @@ export const MODULES: Readonly<Record<ErpModule, ModuleInfo>> = {
     icon: "DirectionsBoat",
     group: "Operación",
   },
+  documents: {
+    name: "Documentos IA",
+    line: "Archivo inteligente de facturas, guías y listas",
+    icon: "Description",
+    group: "Operación",
+  },
   pricing: {
     name: "Precios",
     line: "Listas de precios y recálculo con aprobación",
@@ -210,6 +216,12 @@ export const MODULES: Readonly<Record<ErpModule, ModuleInfo>> = {
     name: "Vendedores",
     line: "Cartera, pedidos y comisiones por vendedor",
     icon: "Badge",
+    group: "Ventas",
+  },
+  campaigns: {
+    name: "Marketing y CRM",
+    line: "Segmentación RFM, radar de recompra y campañas internas",
+    icon: "Analytics",
     group: "Ventas",
   },
   payments: {
@@ -402,8 +414,8 @@ export interface FaqItem {
 export const FAQ: readonly FaqItem[] = [
   {
     q: "¿Cómo empiezo a usar Cendaro?",
-    a: "Escríbenos por WhatsApp. Hacemos un diagnóstico de 30 minutos, activamos tu empresa y, según el plan, cargamos tu catálogo y tu stock desde tus archivos. No hay registro automático: cada empresa se activa acompañada.",
-    source: "user:2026-09-25",
+    a: "Puedes crear tu cuenta Starter gratuita en línea para operar catálogo, inventario, pedidos y punto de venta hoy mismo, o solicitar un diagnóstico de 30 minutos desde Contacto para activar los planes Pro o Empresa con migración asistida desde tu Excel.",
+    source: "apps/erp/src/app/register/page.tsx",
   },
   {
     q: "¿Maneja dólares y bolívares a la vez?",

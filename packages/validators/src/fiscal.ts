@@ -212,6 +212,22 @@ export function isFiscalInvoiceReady(customer: {
 /** Blank optional text is accepted so a form can clear a stored value. */
 const optionalEmail = z.union([z.email(), z.literal("")]).optional();
 
+export const customerMarketingConsentInputSchema = z.object({
+  emailConsent: z.boolean().optional(),
+  whatsappConsent: z.boolean().optional(),
+  adsMatchConsent: z.boolean().optional(),
+  preferredChannel: z
+    .enum(["email", "whatsapp", "phone", "in_person"])
+    .optional(),
+  consentSource: z
+    .enum(["pos_checkout", "sales_order", "crm_manual"])
+    .optional(),
+});
+
+export type CustomerMarketingConsentInput = z.infer<
+  typeof customerMarketingConsentInputSchema
+>;
+
 /**
  * Customer fields shared by the form, `sales.createCustomer` and
  * `sales.updateCustomer`. `identification` is validated for its type; the
@@ -240,9 +256,13 @@ const customerFieldsSchema = z.object({
     .max(512),
   customerType: z.enum(CUSTOMER_TYPES).default("retail"),
   phone: z.string().trim().max(32).optional(),
+  phone2: z.string().trim().max(32).optional(),
   email: optionalEmail,
+  assignedVendorId: z.string().uuid().nullable().optional(),
+  notes: z.string().trim().max(2000).optional(),
   creditLimit: z.number().nonnegative().optional(),
   creditDays: z.number().int().nonnegative().optional(),
+  marketingConsent: customerMarketingConsentInputSchema.optional(),
 });
 
 function refineFiscalId(

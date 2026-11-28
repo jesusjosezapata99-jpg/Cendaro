@@ -24,9 +24,9 @@ import {
 
 // ── Constants ────────────────────────────────────
 
-/** Maximum file size: 10 MB (7 MB for base64 PDFs) */
-export const MAX_FILE_SIZE = 10 * 1024 * 1024;
-export const MAX_PDF_FILE_SIZE = 7 * 1024 * 1024;
+/** Maximum file size: 15 MB (10 MB for inline PDFs/photos; up to 50 MB via Storage) */
+export const MAX_FILE_SIZE = 15 * 1024 * 1024;
+export const MAX_PDF_FILE_SIZE = 10 * 1024 * 1024;
 
 /** Maximum row count */
 export const MAX_ROW_COUNT = 10_000;
@@ -38,10 +38,22 @@ export const ACCEPTED_MIME_TYPES = [
   "text/csv",
   "application/csv",
   "application/pdf",
+  "image/jpeg",
+  "image/png",
+  "image/webp",
 ];
 
 /** Accepted file extensions */
-export const ACCEPTED_EXTENSIONS = [".xlsx", ".xls", ".csv", ".pdf"];
+export const ACCEPTED_EXTENSIONS = [
+  ".xlsx",
+  ".xls",
+  ".csv",
+  ".pdf",
+  ".jpg",
+  ".jpeg",
+  ".png",
+  ".webp",
+];
 
 // ── Types ────────────────────────────────────────
 

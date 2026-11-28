@@ -123,15 +123,37 @@ describe("appRouter", () => {
     expect(procedures).toHaveProperty("aiImport.extractDocumentItems");
     expect(procedures).toHaveProperty("aiImport.matchCatalogItems");
     expect(procedures).toHaveProperty("aiImport.saveTemplateProfile");
+
+    // Founder Platform Admin, Full Portability Export & Onboarding Progress
+    expect(procedures).toHaveProperty("platformAdmin.accessStatus");
+    expect(procedures).toHaveProperty("platformAdmin.overview");
+    expect(procedures).toHaveProperty("platformAdmin.updateLead");
+    expect(procedures).toHaveProperty("platformAdmin.activateWorkspacePlan");
+    expect(procedures).toHaveProperty("workspace.exportFullCompanyData");
+    expect(procedures).toHaveProperty("dashboard.onboardingProgress");
+
+    // Universal IDP & Enterprise SOTA RAG + Customer 360 & Marketing Intelligence
+    expect(procedures).toHaveProperty("rag.createUploadUrl");
+    expect(procedures).toHaveProperty("rag.enqueueIngestionJob");
+    expect(procedures).toHaveProperty("rag.listIngestionJobs");
+    expect(procedures).toHaveProperty("rag.processQueuedJobs");
+    expect(procedures).toHaveProperty("rag.getDocumentItems");
+    expect(procedures).toHaveProperty("rag.askDocuments");
+    expect(procedures).toHaveProperty("sales.customer360ById");
+    expect(procedures).toHaveProperty("campaigns.overviewKpis");
+    expect(procedures).toHaveProperty("campaigns.listReplenishmentRadar");
+    expect(procedures).toHaveProperty("campaigns.matchBuyersForContainer");
+    expect(procedures).toHaveProperty("campaigns.createCampaign");
+    expect(procedures).toHaveProperty("campaigns.exportAudience");
   });
 
   it("has the correct number of top-level routers", () => {
-    // 24 routers: users, audit, approvals, catalog, catalogImport, inventory, inventoryImport, container, aiImport, pricing, quotes, sales, creditNotes, fiscal, payments, receivables, reporting, vendor, integrations, dashboard, search, health, workspace, rag
+    // 26 routers: users, audit, approvals, catalog, catalogImport, inventory, inventoryImport, container, aiImport, pricing, quotes, sales, creditNotes, fiscal, payments, receivables, reporting, vendor, integrations, dashboard, search, health, platformAdmin, workspace, rag, campaigns
     const topLevel = new Set<string>();
     for (const key of Object.keys(appRouter._def.procedures)) {
       const router = key.split(".")[0];
       if (router) topLevel.add(router);
     }
-    expect(topLevel.size).toBe(24);
+    expect(topLevel.size).toBe(26);
   });
 });

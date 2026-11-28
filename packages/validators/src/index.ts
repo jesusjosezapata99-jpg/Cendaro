@@ -154,12 +154,14 @@ export const NAV_ROLE_RULES = {
   catalogImport: ["owner", "admin", "supervisor"],
   createProduct: ["owner", "admin", "supervisor"],
   containers: ["owner", "admin", "supervisor"],
+  documents: ["owner", "admin", "supervisor", "employee"],
   inventory: ["owner", "admin", "supervisor"],
   payments: ["owner", "admin", "supervisor", "employee"],
   accountsReceivable: ["owner", "admin", "supervisor"],
   cashClosure: ["owner", "admin", "supervisor"],
   rates: ["owner", "admin", "supervisor"],
   marketplace: ["owner", "admin", "supervisor", "marketing"],
+  campaigns: ["owner", "admin", "supervisor", "marketing"],
   whatsapp: ["owner", "admin", "supervisor", "employee"],
   settings: ["owner", "admin"],
   users: ["owner", "admin"],
@@ -170,14 +172,17 @@ export const NAV_ROLE_RULES = {
 export type NavRoleRuleKey = keyof typeof NAV_ROLE_RULES;
 
 export * from "./authz";
+export * from "./campaigns";
 export * from "./commerce";
 export * from "./fiscal";
 export * from "./money";
 export * from "./rates";
 export * from "./plans";
+export * from "./onboarding";
 export * from "./rag";
 export * from "./ai-import";
 export * from "./hybrid-search";
+export * from "./xlsx-merges";
 
 // ──────────────────────────────────────────────
 // Composite form schemas (frontend ↔ backend)
@@ -186,6 +191,7 @@ export * from "./hybrid-search";
 /** Create order form schema */
 export const createOrderSchema = z.object({
   customerId: z.string().uuid().optional(),
+  campaignId: z.string().uuid().optional(),
   channel: z.enum([
     "store",
     "mercadolibre",
@@ -209,6 +215,7 @@ export const createOrderSchema = z.object({
 /** Create quote form schema */
 export const createQuoteSchema = z.object({
   customerId: z.string().uuid().optional(),
+  campaignId: z.string().uuid().optional(),
   validUntil: z.string().datetime().optional(),
   expiresAt: z.string().datetime().optional(),
   channel: z
@@ -283,5 +290,6 @@ export const UiPreferencesSchema = z.object({
       hidden: z.array(dashboardWidgetIdSchema).max(16),
     })
     .optional(),
+  onboardingChecklistDismissed: z.boolean().optional(),
 });
 export type UiPreferences = z.infer<typeof UiPreferencesSchema>;

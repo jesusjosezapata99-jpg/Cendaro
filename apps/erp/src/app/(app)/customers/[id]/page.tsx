@@ -43,6 +43,9 @@ async function CustomerDetailPrefetch({
     await queryClient.prefetchQuery(
       trpc.sales.customerById.queryOptions({ id }),
     );
+    await queryClient.prefetchQuery(
+      trpc.sales.customer360ById.queryOptions({ id }),
+    );
   } catch {
     // Prefetch failure is non-critical — client will fetch on hydration
   }

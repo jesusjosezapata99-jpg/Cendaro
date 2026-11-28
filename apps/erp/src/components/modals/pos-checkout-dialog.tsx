@@ -55,6 +55,7 @@ interface PosCheckoutDialogProps {
   onPaymentComplete: (receipt: {
     orderId: string;
     orderNumber: string;
+    invoiceNumber?: string | null;
     customerName: string;
     customerIdentification?: string;
     items: CartLine[];
@@ -131,6 +132,7 @@ export function PosCheckoutDialog({
 
   // Registered payment lines for this checkout
   const [payments, setPayments] = useState<PaymentEntry[]>([]);
+  const [expressMarketingOptIn, setExpressMarketingOptIn] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const idempotencyKeyRef = useRef<string>(crypto.randomUUID());
 
@@ -294,6 +296,7 @@ export function PosCheckoutDialog({
       onPaymentComplete({
         orderId: currentKey,
         orderNumber: `OFF-${currentKey.slice(0, 6).toUpperCase()}`,
+        invoiceNumber: null,
         customerName: customer?.name ?? "Consumidor Final",
         customerIdentification: customer?.identification ?? undefined,
         items: cart.items,
@@ -314,6 +317,7 @@ export function PosCheckoutDialog({
       });
       onClose();
       setPayments([]);
+      setExpressMarketingOptIn(false);
       setAmountInput("");
       setReference("");
       setBankName("");
@@ -325,6 +329,15 @@ export function PosCheckoutDialog({
       sale = await checkout.mutateAsync({
         idempotencyKey: idempotencyKeyRef.current,
         customerId: customer?.id,
+        ...(customer && expressMarketingOptIn
+          ? {
+              marketingConsent: {
+                whatsappConsent: true,
+                emailConsent: true,
+                consentSource: "pos_checkout",
+              },
+            }
+          : {}),
         items: cart.items.map((item) => ({
           productId: item.id,
           quantity: item.quantity,
@@ -358,10 +371,12 @@ export function PosCheckoutDialog({
     void qc.invalidateQueries({ queryKey: [["payments"]] });
     void qc.invalidateQueries({ queryKey: [["inventory"]] });
     void qc.invalidateQueries({ queryKey: [["dashboard"]] });
+    void qc.invalidateQueries({ queryKey: [["campaigns"]] });
 
     onPaymentComplete({
       orderId: sale.id,
       orderNumber: sale.orderNumber,
+      invoiceNumber: sale.invoiceNumber ?? null,
       customerName: customer?.name ?? "Consumidor Final",
       customerIdentification: customer?.identification ?? undefined,
       items: cart.items,
@@ -383,6 +398,7 @@ export function PosCheckoutDialog({
 
     onClose();
     setPayments([]);
+    setExpressMarketingOptIn(false);
     setAmountInput("");
     setReference("");
     setBankName("");
@@ -408,7 +424,7 @@ export function PosCheckoutDialog({
         {/* Left Column (5 cols): Order Recap, Customer Info & Totals */}
         <div className="space-y-4 md:col-span-5">
           {/* Customer Summary Card */}
-          <div className="border-border bg-secondary/40 border p-3.5">
+          <div className="border-border bg-secondary/40 space-y-2.5 border p-3.5">
             <div className="flex items-center justify-between">
               <span className="text-muted-foreground text-[10px] font-medium tracking-wider uppercase">
                 Cliente Asignado
@@ -419,7 +435,7 @@ export function PosCheckoutDialog({
                   : "DETAL"}
               </span>
             </div>
-            <div className="mt-2 flex items-center gap-2.5">
+            <div className="flex items-center gap-2.5">
               <div className="border-border bg-primary/10 text-primary flex size-8 items-center justify-center border font-medium">
                 <Icons.Person className="size-4" />
               </div>
@@ -434,10 +450,24 @@ export function PosCheckoutDialog({
                 </p>
               </div>
             </div>
+            {customer && (
+              <label className="border-border/60 text-muted-foreground hover:text-foreground flex cursor-pointer items-start gap-2 border-t pt-2 text-[11px]">
+                <input
+                  type="checkbox"
+                  checked={expressMarketingOptIn}
+                  onChange={(e) => setExpressMarketingOptIn(e.target.checked)}
+                  className="mt-0.5 size-3.5 shrink-0"
+                />
+                <span>
+                  Autoriza alertas de reposición y novedades comerciales
+                  (registro auditable en Perfil 360°)
+                </span>
+              </label>
+            )}
           </div>
 
           {/* Itemized Order Recap List */}
-          <div className="border-border bg-card border p-3.5 shadow-xs">
+          <div className="border-border bg-card border p-3.5">
             <div className="mb-2 flex items-center justify-between">
               <span className="text-foreground text-xs font-medium tracking-wider uppercase">
                 Artículos ({cart.items.reduce((s, i) => s + i.quantity, 0)})
@@ -485,7 +515,7 @@ export function PosCheckoutDialog({
                 </span>
               </div>
               {cart.discount > 0 && (
-                <div className="flex justify-between font-medium text-emerald-500">
+                <div className="text-status-success-fg flex justify-between font-medium">
                   <span>Descuento:</span>
                   <span className="font-mono tabular-nums">
                     -${cart.discount.toFixed(2)}
@@ -531,8 +561,8 @@ export function PosCheckoutDialog({
           <div
             className={`flex items-center justify-between border p-3.5 transition-colors ${
               isCovered
-                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-500"
-                : "border-amber-500/30 bg-amber-500/10 text-amber-500"
+                ? "border-status-success-fg/30 bg-status-success-bg text-status-success-fg"
+                : "border-status-warning-fg/30 bg-status-warning-bg text-status-warning-fg"
             }`}
           >
             <div className="flex items-center gap-2">
@@ -580,7 +610,7 @@ export function PosCheckoutDialog({
                     }}
                     className={`flex flex-col items-center justify-center gap-1.5 border p-2.5 text-center transition-all ${
                       isSelected
-                        ? "border-primary bg-primary/10 text-primary shadow-xs"
+                        ? "border-primary bg-primary/10 text-primary"
                         : "border-border bg-card text-muted-foreground hover:bg-secondary hover:text-foreground"
                     }`}
                   >
@@ -593,7 +623,7 @@ export function PosCheckoutDialog({
           </div>
 
           {/* Payment Input Form */}
-          <div className="border-border bg-card space-y-3 border p-4 shadow-xs">
+          <div className="border-border bg-card space-y-3 border p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-foreground text-xs font-medium">
                 Abono con{" "}
@@ -803,12 +833,12 @@ export function PosCheckoutDialog({
 
           {/* Change / Vuelto Card */}
           {changeUsd > 0.001 && (
-            <div className="border border-emerald-500/30 bg-emerald-500/10 p-3.5 shadow-xs">
+            <div className="border-status-success-fg/30 bg-status-success-bg border p-3.5">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <Icons.Verified className="size-5 text-emerald-500" />
+                  <Icons.Verified className="text-status-success-fg size-5" />
                   <div>
-                    <span className="text-xs font-medium tracking-wider text-emerald-600 uppercase dark:text-emerald-400">
+                    <span className="text-status-success-fg text-xs font-medium tracking-wider uppercase">
                       Cambio / Vuelto a Entregar
                     </span>
                     <p className="text-muted-foreground text-xs">
@@ -818,10 +848,10 @@ export function PosCheckoutDialog({
                   </div>
                 </div>
                 <div className="text-right">
-                  <div className="font-mono text-xl font-medium text-emerald-600 tabular-nums dark:text-emerald-400">
+                  <div className="text-status-success-fg font-mono text-xl font-medium tabular-nums">
                     {changeDual.usd}
                   </div>
-                  <div className="font-mono text-xs font-medium text-emerald-600/80 tabular-nums dark:text-emerald-400/80">
+                  <div className="text-status-success-fg/80 font-mono text-xs font-medium tabular-nums">
                     {changeDual.bs}
                   </div>
                 </div>

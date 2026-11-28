@@ -28,6 +28,7 @@ import { Icon } from "@cendaro/ui/icons";
 import { useDashboardParams } from "~/hooks/params/use-dashboard-params";
 import { DashboardControls } from "~/modules/dashboard/controls";
 import { buildDashboardInsights } from "~/modules/dashboard/insights";
+import { OnboardingChecklist } from "~/modules/dashboard/onboarding-checklist";
 import { QuickActions } from "~/modules/dashboard/quick-actions";
 import { SortableWidget } from "~/modules/dashboard/sortable-widget";
 import { Welcome } from "~/modules/dashboard/welcome";
@@ -122,6 +123,15 @@ export default function DashboardClient() {
   const uiPreferencesOptions = trpc.users.uiPreferences.queryOptions();
   const { data: uiPreferences } = useQuery(uiPreferencesOptions);
 
+  const checklistDismissed = Boolean(
+    uiPreferences?.onboardingChecklistDismissed,
+  );
+  const { data: onboardingProgress } = useQuery(
+    trpc.dashboard.onboardingProgress.queryOptions(undefined, {
+      enabled: tab === "overview" && !checklistDismissed,
+    }),
+  );
+
   const bcvRate = overview?.rate.bcv ?? 0;
 
   // Optimistic UI preferences mutation with automatic rollback on error
@@ -134,13 +144,22 @@ export default function DashboardClient() {
         );
 
         qc.setQueryData(uiPreferencesOptions.queryKey, (old) => {
-          if (!newInput.dashboard) return old;
           return {
             ...(old ?? {}),
-            dashboard: {
-              order: newInput.dashboard.order,
-              hidden: newInput.dashboard.hidden,
-            },
+            ...(newInput.dashboard
+              ? {
+                  dashboard: {
+                    order: newInput.dashboard.order,
+                    hidden: newInput.dashboard.hidden,
+                  },
+                }
+              : {}),
+            ...(newInput.onboardingChecklistDismissed !== undefined
+              ? {
+                  onboardingChecklistDismissed:
+                    newInput.onboardingChecklistDismissed,
+                }
+              : {}),
           };
         });
 
@@ -271,6 +290,18 @@ export default function DashboardClient() {
 
       {tab === "overview" ? (
         <>
+          {!checklistDismissed && onboardingProgress ? (
+            <OnboardingChecklist
+              progress={onboardingProgress}
+              dismissing={updatePreferences.isPending}
+              onDismiss={() =>
+                updatePreferences.mutate({
+                  onboardingChecklistDismissed: true,
+                })
+              }
+            />
+          ) : null}
+
           {/* Customization mode helper banner */}
           {isCustomizing ? (
             <div className="border-line bg-surface animate-in fade-in text-muted-foreground flex flex-wrap items-center justify-between gap-3 border px-4 py-2.5 text-xs duration-150">

@@ -854,6 +854,12 @@ export async function runScheduledRateSync(): Promise<ScheduledRateSyncSummary> 
   if (candidates.length === 0) return summary;
 
   const db = getDb();
+  try {
+    await db.execute(sql`SELECT public.rate_limit_gc()`);
+  } catch (error) {
+    logger.warn("rate_limit_gc housekeeping warning", {}, error);
+  }
+
   const workspaces = await db
     .select({ id: Workspace.id })
     .from(Workspace)
@@ -883,5 +889,15 @@ export async function runScheduledRateSync(): Promise<ScheduledRateSyncSummary> 
       summary.workspaces.push({ workspaceId: id, results: null });
     }
   }
+
+  // Non-fatal daily hygiene: prune expired sliding-window rate-limit buckets.
+  if (typeof (db as { execute?: unknown }).execute === "function") {
+    try {
+      await db.execute(sql`SELECT public.rate_limit_gc()`);
+    } catch (error) {
+      logger.warn("rate_limit_gc cleanup skipped", {}, error);
+    }
+  }
+
   return summary;
 }

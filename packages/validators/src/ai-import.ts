@@ -248,11 +248,18 @@ export const extractedDocumentItemSchema = z.object({
   cajasPerBulk: z.int().positive().nullable().optional(),
   unidPerCaja: z.int().positive().nullable().optional(),
   unitCost: z.number().nonnegative().nullable().default(null),
+  originalUnitCost: z.number().nonnegative().nullable().optional(),
   currency: importCurrencySchema.default("USD"),
+  exchangeRateApplied: z.number().positive().optional(),
+  lineTotal: z.number().nonnegative().nullable().optional(),
   weightKg: z.number().nonnegative().nullable().default(null),
   volumeCbm: z.number().nonnegative().nullable().default(null),
+  hsCode: z.string().max(32).optional(),
+  pageNumber: z.int().min(1).nullable().optional(),
+  imageUrl: z.string().max(2048).nullable().optional(),
   description: z.string().max(2000).optional(),
   confidence: z.number().min(0).max(1).default(0.85),
+  mathVerified: z.boolean().default(true),
 });
 
 export type ExtractedDocumentItem = z.infer<typeof extractedDocumentItemSchema>;
@@ -302,8 +309,22 @@ export const DEFAULT_IMPORT_SUMMARY_KEYWORDS = [
   "sub-total",
   "grand total",
   "total general",
+  "total amount",
+  "total usd",
+  "total cny",
+  "total rmb",
+  "say total",
   "resumen",
+  "beneficiary bank",
+  "bank name",
+  "swift",
+  "iban",
+  "shipping marks",
+  "ocean freight",
+  "freight",
+  "insurance",
   "合计",
+  "合计金额",
   "总计",
   "小计",
 ];
@@ -515,11 +536,21 @@ export function compileTabularRowsDeterministically(
       cajasPerBulk,
       unidPerCaja,
       unitCost,
+      originalUnitCost: unitCost,
       currency: rules.currency,
+      exchangeRateApplied: 1,
       weightKg: rawWeight !== null && rawWeight >= 0 ? rawWeight : null,
       volumeCbm: rawVolume !== null && rawVolume >= 0 ? rawVolume : null,
       description: rawDesc || undefined,
       confidence: schema.confidence,
+      mathVerified:
+        bultos !== undefined &&
+        unidPerCaja !== null &&
+        directQtyNum !== null &&
+        directQtyNum > 0
+          ? Math.trunc(directQtyNum) ===
+            bultos * (cajasPerBulk ?? 1) * unidPerCaja * presentacion
+          : true,
     });
   }
 

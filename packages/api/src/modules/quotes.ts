@@ -151,6 +151,7 @@ export const quotesRouter = createTRPCRouter({
         customerId: z.string().uuid().optional(),
         channel: z.enum(salesChannelEnum.enumValues),
         validUntil: z.string().datetime().optional(),
+        campaignId: z.string().uuid().optional(),
         notes: z.string().optional(),
         items: z
           .array(
@@ -221,6 +222,7 @@ export const quotesRouter = createTRPCRouter({
           discount: totalDiscount,
           total,
           validUntil: input.validUntil ? new Date(input.validUntil) : undefined,
+          ...(input.campaignId ? { campaignId: input.campaignId } : {}),
           notes: input.notes,
           createdBy: ctx.user.id,
         })
@@ -388,6 +390,7 @@ export const quotesRouter = createTRPCRouter({
       const order = await createCommercialOrder(ctx, {
         customerId: quote.customerId,
         channel: quote.channel,
+        campaignId: quote.campaignId ?? undefined,
         notes: `Convertido de cotización ${quote.quoteNumber}`,
         paymentTerms: input.paymentTerms,
         items: items.map((item) => ({

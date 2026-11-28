@@ -22,8 +22,10 @@ import {
   alertTypeEnum,
   CashClosure,
   Container,
+  Customer,
   ExchangeRate,
   Payment,
+  Product,
   SalesOrder,
   SystemAlert,
 } from "@cendaro/db/schema";
@@ -591,4 +593,68 @@ export const dashboardRouter = createTRPCRouter({
 
       return result;
     }),
+
+  /**
+   * Real-time Day-1 workspace activation progress for the `/dashboard`
+   * "Primeros Pasos" checklist. Strictly sequential `await` queries inside RLS.
+   */
+  onboardingProgress: wsReadPermissionProcedure("dashboard", "read").query(
+    async ({ ctx }) => {
+      const wsId = ctx.workspace.workspaceId;
+
+      const [latestBcv] = await ctx.db
+        .select({ rate: ExchangeRate.rate })
+        .from(ExchangeRate)
+        .where(
+          and(
+            eq(ExchangeRate.workspaceId, wsId),
+            eq(ExchangeRate.rateType, "bcv"),
+          ),
+        )
+        .orderBy(desc(ExchangeRate.createdAt))
+        .limit(1);
+
+      const [prodRow] = await ctx.db
+        .select({ total: count(Product.id) })
+        .from(Product)
+        .where(eq(Product.workspaceId, wsId));
+
+      const [custRow] = await ctx.db
+        .select({ total: count(Customer.id) })
+        .from(Customer)
+        .where(eq(Customer.workspaceId, wsId));
+
+      const [ordRow] = await ctx.db
+        .select({ total: count(SalesOrder.id) })
+        .from(SalesOrder)
+        .where(
+          and(
+            eq(SalesOrder.workspaceId, wsId),
+            notInArray(SalesOrder.status, ["cancelled"]),
+          ),
+        );
+
+      const bcvRate = Number(latestBcv?.rate ?? 0);
+      const hasActiveRate = bcvRate > 0;
+      const productCount = Number(prodRow?.total ?? 0);
+      const customerCount = Number(custRow?.total ?? 0);
+      const orderCount = Number(ordRow?.total ?? 0);
+
+      const completedCount =
+        (hasActiveRate ? 1 : 0) +
+        (productCount > 0 ? 1 : 0) +
+        (customerCount > 0 ? 1 : 0) +
+        (orderCount > 0 ? 1 : 0);
+
+      return {
+        hasActiveRate,
+        bcvRate,
+        productCount,
+        customerCount,
+        orderCount,
+        completedCount,
+        totalSteps: 4,
+      };
+    },
+  ),
 });

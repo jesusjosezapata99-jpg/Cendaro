@@ -1536,7 +1536,7 @@ describe("4. Input Validation & Edge Cases", () => {
     });
 
     it("validates Supabase storage URL ownership and rejects unauthorized/malicious URLs (V-12)", () => {
-      const validUrl = `https://ljwoptpaxazqmnhdczsb.supabase.co/storage/v1/object/public/documents/${TEST_WORKSPACE_ID}/manifest.pdf`;
+      const validUrl = `https://example-project-ref.supabase.co/storage/v1/object/public/documents/${TEST_WORKSPACE_ID}/manifest.pdf`;
       expect(isOwnedStorageUrl(validUrl, TEST_WORKSPACE_ID)).toBe(true);
 
       // Valid relative storage path for workspace
@@ -1544,7 +1544,7 @@ describe("4. Input Validation & Edge Cases", () => {
       expect(isOwnedStorageUrl(validRelativeUrl, TEST_WORKSPACE_ID)).toBe(true);
 
       // Cross-tenant storage URL rejected
-      const crossTenantUrl = `https://ljwoptpaxazqmnhdczsb.supabase.co/storage/v1/object/public/documents/00000000-0000-4000-8000-999999999999/manifest.pdf`;
+      const crossTenantUrl = `https://example-project-ref.supabase.co/storage/v1/object/public/documents/00000000-0000-4000-8000-999999999999/manifest.pdf`;
       expect(isOwnedStorageUrl(crossTenantUrl, TEST_WORKSPACE_ID)).toBe(false);
 
       // External domain rejected
@@ -1583,19 +1583,19 @@ describe("4. Input Validation & Edge Cases", () => {
       // Invalid storage endpoints strictly rejected
       expect(
         isOwnedStorageUrl(
-          "https://ljwoptpaxazqmnhdczsb.supabase.co/rest/v1/documents",
+          "https://example-project-ref.supabase.co/rest/v1/documents",
           TEST_WORKSPACE_ID,
         ),
       ).toBe(false);
       expect(
         isOwnedStorageUrl(
-          "https://ljwoptpaxazqmnhdczsb.supabase.co/auth/v1/token",
+          "https://example-project-ref.supabase.co/auth/v1/token",
           TEST_WORKSPACE_ID,
         ),
       ).toBe(false);
       expect(
         isOwnedStorageUrl(
-          "https://ljwoptpaxazqmnhdczsb.supabase.co/storage/v2/unsupported/path",
+          "https://example-project-ref.supabase.co/storage/v2/unsupported/path",
           TEST_WORKSPACE_ID,
         ),
       ).toBe(false);
@@ -1695,7 +1695,7 @@ describe("4. Input Validation & Edge Cases", () => {
         user: { id: TEST_USER_ID },
       };
 
-      const crossTenantUrl = `https://ljwoptpaxazqmnhdczsb.supabase.co/storage/v1/object/public/documents/00000000-0000-4000-8000-999999999999/manifest.pdf`;
+      const crossTenantUrl = `https://example-project-ref.supabase.co/storage/v1/object/public/documents/00000000-0000-4000-8000-999999999999/manifest.pdf`;
 
       await expect(
         ingestDocument(ctx, {
@@ -2484,7 +2484,7 @@ describe("6. Cryptographic PII Vault, Dual-Tokenization & Role-Gated Re-Hydratio
       const tok1 = generateSurrogateToken("rif_ve", "J-12345678-9", WS_ALPHA);
       const tok2 = generateSurrogateToken("rif_ve", "J-12345678-9", WS_ALPHA);
       expect(tok1).toBe(tok2);
-      expect(tok1).toMatch(/^<PII_RIF_[a-f0-9]{8}>$/);
+      expect(tok1).toMatch(/^<PII_RIF_[a-f0-9]{24}>$/);
     });
 
     it("generates distinct surrogate tokens across different workspaces for the same fiscal ID", () => {
@@ -2497,7 +2497,7 @@ describe("6. Cryptographic PII Vault, Dual-Tokenization & Role-Gated Re-Hydratio
       const tok1 = generateSurrogateToken("fob_cost", "$45.50 FOB", WS_ALPHA);
       const tok2 = generateSurrogateToken("fob_cost", "$45.50 FOB", WS_ALPHA);
       expect(tok1).not.toBe(tok2);
-      expect(tok1).toMatch(/^<CONF_COST_[a-f0-9]{8}>$/);
+      expect(tok1).toMatch(/^<CONF_COST_[a-f0-9]{16}>$/);
     });
   });
 
@@ -2612,7 +2612,7 @@ describe("6. Cryptographic PII Vault, Dual-Tokenization & Role-Gated Re-Hydratio
         // Both mentions should be replaced with surrogate tokens in sanitized content
         expect(sanitizedContent).not.toContain("J-12345678-9");
         const surrogateMatches = sanitizedContent.match(
-          /<PII_RIF_[a-f0-9]{8}>/g,
+          /<PII_RIF_[a-f0-9]{24}>/g,
         );
         expect(surrogateMatches).toHaveLength(2);
         const firstMatch = surrogateMatches?.[0];
@@ -2644,7 +2644,7 @@ describe("6. Cryptographic PII Vault, Dual-Tokenization & Role-Gated Re-Hydratio
         // Only 1 unique vault entry persisted in database
         expect(insertedVault).toHaveLength(1);
         expect(insertedVault[0]?.surrogateToken).toMatch(
-          /^<PII_RIF_[a-f0-9]{8}>$/,
+          /^<PII_RIF_[a-f0-9]{24}>$/,
         );
       });
     });
@@ -2821,7 +2821,7 @@ describe("6. Cryptographic PII Vault, Dual-Tokenization & Role-Gated Re-Hydratio
 
         expect(sanitizedContent).not.toContain("125,000");
         expect(sanitizedContent).not.toContain("125");
-        expect(sanitizedContent).toMatch(/<CONF_COST_[a-f0-9]{8}>/);
+        expect(sanitizedContent).toMatch(/<CONF_COST_[a-f0-9]{16}>/);
         expect(vaultEntries).toHaveLength(1);
       });
     });
@@ -2849,7 +2849,7 @@ describe("6. Cryptographic PII Vault, Dual-Tokenization & Role-Gated Re-Hydratio
 
         const chunkText = prepared.preparedChunks[0]?.content ?? "";
         expect(chunkText).not.toContain("40123456");
-        expect(chunkText).toMatch(/<PII_RIF_[a-f0-9]{8}>/);
+        expect(chunkText).toMatch(/<PII_RIF_[a-f0-9]{24}>/);
         expect(prepared.vaultEntries).toHaveLength(1);
       });
 
@@ -2898,7 +2898,7 @@ describe("6. Cryptographic PII Vault, Dual-Tokenization & Role-Gated Re-Hydratio
           "doc-owner-only",
         );
         const stolenToken = docAVaulted.vaultEntries[0]?.surrogateToken ?? "";
-        expect(stolenToken).toMatch(/^<PII_BANK_[a-f0-9]{8}>$/);
+        expect(stolenToken).toMatch(/^<PII_BANK_[a-f0-9]{24}>$/);
 
         const forgedDocB = tokenizeAndVaultContent(
           `Texto subido con token robado ${stolenToken}`,
@@ -2970,7 +2970,7 @@ describe("6. Cryptographic PII Vault, Dual-Tokenization & Role-Gated Re-Hydratio
           TEST_WORKSPACE_ID,
         );
         expect(safeQuery).not.toContain("12345678");
-        expect(safeQuery).toMatch(/<PII_RIF_[a-f0-9]{8}>/);
+        expect(safeQuery).toMatch(/<PII_RIF_[a-f0-9]{24}>/);
 
         const p1 = computePayloadHash({
           workspaceId: TEST_WORKSPACE_ID,
@@ -3265,7 +3265,7 @@ describe("6. Cryptographic PII Vault, Dual-Tokenization & Role-Gated Re-Hydratio
         try {
           process.env.NODE_ENV = "production";
           process.env.NEXT_PUBLIC_SUPABASE_URL =
-            "https://ljwoptpaxazqmnhdczsb.supabase.co";
+            "https://example-project-ref.supabase.co";
           expect(
             isOwnedStorageUrl(
               `  https://evil-tenant.supabase.co/storage/v1/object/public/docs/${TEST_WORKSPACE_ID}/f.pdf`,
@@ -3278,7 +3278,7 @@ describe("6. Cryptographic PII Vault, Dual-Tokenization & Role-Gated Re-Hydratio
             `http:evil.supabase.co/storage/v1/object/public/docs/${TEST_WORKSPACE_ID}/f.pdf`,
             `ht\ttps://evil.supabase.co/storage/v1/object/public/docs/${TEST_WORKSPACE_ID}/f.pdf`,
             `/\t/evil.supabase.co/storage/v1/object/public/docs/${TEST_WORKSPACE_ID}/f.pdf`,
-            `https://ljwoptpaxazqmnhdczsb.supabase.co/storage/v1/object/public/docs/00000000-0000-4000-8000-999999999999/.\t./${TEST_WORKSPACE_ID}/f.pdf`,
+            `https://example-project-ref.supabase.co/storage/v1/object/public/docs/00000000-0000-4000-8000-999999999999/.\t./${TEST_WORKSPACE_ID}/f.pdf`,
           ]) {
             expect(
               isOwnedStorageUrl(differentialBypass, TEST_WORKSPACE_ID),
@@ -3286,13 +3286,13 @@ describe("6. Cryptographic PII Vault, Dual-Tokenization & Role-Gated Re-Hydratio
           }
           expect(
             isOwnedStorageUrl(
-              `http://ljwoptpaxazqmnhdczsb.supabase.co/storage/v1/object/public/docs/${TEST_WORKSPACE_ID}/f.pdf`,
+              `http://example-project-ref.supabase.co/storage/v1/object/public/docs/${TEST_WORKSPACE_ID}/f.pdf`,
               TEST_WORKSPACE_ID,
             ),
           ).toBe(false);
           expect(
             isOwnedStorageUrl(
-              `  https://ljwoptpaxazqmnhdczsb.supabase.co/storage/v1/object/public/docs/${TEST_WORKSPACE_ID}/f.pdf  `,
+              `  https://example-project-ref.supabase.co/storage/v1/object/public/docs/${TEST_WORKSPACE_ID}/f.pdf  `,
               TEST_WORKSPACE_ID,
             ),
           ).toBe(true);
@@ -3401,7 +3401,7 @@ describe("6. Cryptographic PII Vault, Dual-Tokenization & Role-Gated Re-Hydratio
         );
         expect(titlePrepared.sanitizedTitle).not.toContain("J-40123456-7");
         expect(titlePrepared.sanitizedTitle).not.toContain("$990.00");
-        expect(titlePrepared.sanitizedTitle).toMatch(/<PII_RIF_[a-f0-9]{8}>/);
+        expect(titlePrepared.sanitizedTitle).toMatch(/<PII_RIF_[a-f0-9]{24}>/);
         expect(
           (titlePrepared.vaultEntries ?? []).length,
         ).toBeGreaterThanOrEqual(2);

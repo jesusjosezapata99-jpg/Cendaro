@@ -125,6 +125,63 @@ const CREDIT_NOTE_STATUS: Record<string, StatusEntry> = {
   cancelled: { label: "Anulada", tone: "destructive" },
 };
 
+const RAG_DOCUMENT_STATUS: Record<string, StatusEntry> = {
+  indexed: { label: "Indexado", tone: "success" },
+  processing: { label: "Procesando", tone: "info" },
+  pending: { label: "Pendiente", tone: "warning" },
+  failed: { label: "Fallido", tone: "destructive" },
+};
+
+const INGESTION_JOB_STATUS: Record<string, StatusEntry> = {
+  queued: { label: "En Cola", tone: "warning" },
+  processing: { label: "Extrayendo IA", tone: "info" },
+  completed: { label: "Completado", tone: "success" },
+  failed: { label: "Reintentando", tone: "orange" },
+  dead_letter: { label: "Error Permanente", tone: "destructive" },
+};
+
+const RFM_TIER_STATUS: Record<string, StatusEntry> = {
+  champions: { label: "Campeón", tone: "success" },
+  loyal: { label: "Leal", tone: "info" },
+  potential_loyalist: { label: "Potencial Leal", tone: "default" },
+  new_customer: { label: "Nuevo Cliente", tone: "info" },
+  recent: { label: "Reciente", tone: "info" },
+  promising: { label: "Prometedor", tone: "default" },
+  at_risk: { label: "En Riesgo", tone: "warning" },
+  cant_lose: { label: "No Perder", tone: "orange" },
+  hibernating: { label: "Inactivo", tone: "neutral" },
+  prospect: { label: "Prospecto", tone: "neutral" },
+};
+
+const CREDIT_GATE_STATUS: Record<string, StatusEntry> = {
+  eligible_credit_vip: { label: "Crédito VIP Elegible", tone: "success" },
+  cash_prepaid_only: { label: "Contado / Prepago", tone: "default" },
+  blocked_overdue: { label: "Mora — Excluido Promo", tone: "destructive" },
+};
+
+const CONSENT_STATUS: Record<string, StatusEntry> = {
+  opted_in: { label: "Opt-In Activo", tone: "success" },
+  opted_out: { label: "Baja Solicitada", tone: "destructive" },
+  transactional_only: { label: "Solo Transaccional", tone: "neutral" },
+  suppressed: { label: "Suprimido", tone: "destructive" },
+};
+
+const CAMPAIGN_STATUS: Record<string, StatusEntry> = {
+  draft: { label: "Borrador", tone: "neutral" },
+  active: { label: "Activa", tone: "success" },
+  paused: { label: "Pausada", tone: "warning" },
+  completed: { label: "Completada", tone: "default" },
+  archived: { label: "Archivada", tone: "neutral" },
+};
+
+const CAMPAIGN_MEMBER_STATUS: Record<string, StatusEntry> = {
+  pending: { label: "Pendiente", tone: "warning" },
+  contacted: { label: "Contactado", tone: "info" },
+  quoted: { label: "Cotizado", tone: "default" },
+  converted: { label: "Venta Cerrada", tone: "success" },
+  skipped: { label: "Descartado", tone: "neutral" },
+};
+
 const DOMAINS = {
   order: ORDER_STATUS,
   deliveryNote: DELIVERY_NOTE_STATUS,
@@ -139,6 +196,13 @@ const DOMAINS = {
   warehouseType: WAREHOUSE_TYPE,
   approval: APPROVAL_STATUS,
   creditNote: CREDIT_NOTE_STATUS,
+  ragDocument: RAG_DOCUMENT_STATUS,
+  ingestionJob: INGESTION_JOB_STATUS,
+  rfmTier: RFM_TIER_STATUS,
+  creditGate: CREDIT_GATE_STATUS,
+  consentStatus: CONSENT_STATUS,
+  campaignStatus: CAMPAIGN_STATUS,
+  campaignMember: CAMPAIGN_MEMBER_STATUS,
 } as const;
 
 export type StatusDomain = keyof typeof DOMAINS;

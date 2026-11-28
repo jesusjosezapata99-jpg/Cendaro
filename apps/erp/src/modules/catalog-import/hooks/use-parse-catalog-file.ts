@@ -17,12 +17,17 @@ import { read, utils } from "xlsx";
 
 import type {
   ColumnIndexMapping,
+  ImportCurrency,
   InferredTabularSchemaResult,
   SaveTemplateProfileInput,
 } from "@cendaro/validators";
 import {
   compileTabularRowsDeterministically,
   computeHeaderFingerprint,
+  DEFAULT_IMPORT_SUMMARY_KEYWORDS,
+  isHelperWorksheetName,
+  isImportSummaryOrFooterRow,
+  unrollMergedSheetRows,
 } from "@cendaro/validators";
 
 import type { ParsedCatalogRow } from "../lib/catalog-validators";
@@ -70,6 +75,8 @@ export interface CatalogParseResult {
   learnedProfilesToSave?: SaveTemplateProfileInput[];
   /** Zero-Template resolution telemetry */
   aiSummary?: CatalogAiSummary;
+  /** Detected source currency across sheets/documents (default USD) */
+  detectedCurrency?: ImportCurrency;
   /** True when rows come from PDF or multi-schema merge or high-confidence (>=0.92) AI/profile */
   autoAdvanceToValidation?: boolean;
   /** True when multiple heterogeneous schemas or PDFs were merged (manual single-table column remap N/A) */
@@ -247,21 +254,38 @@ export function useParseCatalogFile(): UseParseCatalogFileReturn {
 
         let minConfidence = 1;
         let runningRowNumber = 2;
+        let detectedCurrency: ImportCurrency = "USD";
 
         for (const file of files) {
           const lowerName = file.name.toLowerCase();
+          const isImageFile = /\.(jpg|jpeg|png|webp)$/.test(lowerName);
 
-          // ── Path A: Unstructured / Tabular PDF via Gemini Multimodal ──
-          if (lowerName.endsWith(".pdf")) {
+          // ── Path A: Unstructured / Tabular PDF or Product/Sheet Photo via Gemini Multimodal VLM ──
+          if (lowerName.endsWith(".pdf") || isImageFile) {
             const buffer = await file.arrayBuffer();
-            const pdfBase64 = arrayBufferToBase64(buffer);
-            const extracted = await extractDocMutation.mutateAsync({
-              targetDomain: "catalog",
-              filename: file.name,
-              pdfBase64,
-            });
+            const base64Data = arrayBufferToBase64(buffer);
+            const imageMimeType = lowerName.endsWith(".png")
+              ? ("image/png" as const)
+              : lowerName.endsWith(".webp")
+                ? ("image/webp" as const)
+                : ("image/jpeg" as const);
+            const extracted = await extractDocMutation.mutateAsync(
+              isImageFile
+                ? {
+                    targetDomain: "catalog",
+                    filename: file.name,
+                    imageBase64: base64Data,
+                    imageMimeType,
+                  }
+                : {
+                    targetDomain: "catalog",
+                    filename: file.name,
+                    pdfBase64: base64Data,
+                  },
+            );
 
             summary.pdfFilesExtracted++;
+            // Note: `aiImport.extractDocumentItems` already converts foreign currency to USD!
 
             for (const item of extracted.items) {
               if (mergedRows.length >= MAX_ROW_COUNT) break;
@@ -285,9 +309,9 @@ export function useParseCatalogFile(): UseParseCatalogFileReturn {
               });
             }
 
-            distinctSchemaFingerprints.add(`pdf:${file.name}`);
+            distinctSchemaFingerprints.add(`vlm:${file.name}`);
             if (!primarySheetLabel) {
-              primarySheetLabel = `${file.name} (PDF)`;
+              primarySheetLabel = `${file.name} (${isImageFile ? "Visión IA" : "PDF"})`;
               primaryHeaders = [
                 "SKU",
                 "Nombre",
@@ -308,7 +332,7 @@ export function useParseCatalogFile(): UseParseCatalogFileReturn {
             continue;
           }
 
-          // ── Path B: Multi-Sheet Excel / CSV (.xlsx, .xls, .csv) ──
+          // ── Path B: Multi-Sheet Excel / CSV (.xlsx, .xls, .csv) with `!merges` unrolling ──
           const buffer = await file.arrayBuffer();
           const workbook = read(buffer, {
             type: "array",
@@ -318,7 +342,7 @@ export function useParseCatalogFile(): UseParseCatalogFileReturn {
           });
 
           const candidateSheetNames = workbook.SheetNames.filter(
-            (sn) => !isHelperSheetName(sn),
+            (sn) => !isHelperSheetName(sn) && !isHelperWorksheetName(sn),
           );
           const sheetsToProcess =
             candidateSheetNames.length > 0
@@ -329,13 +353,17 @@ export function useParseCatalogFile(): UseParseCatalogFileReturn {
             const sheet = workbook.Sheets[sheetName];
             if (!sheet) continue;
 
-            const rawRows = utils
+            const initialRows = utils
               .sheet_to_json<string[]>(sheet, {
                 header: 1,
                 defval: "",
                 blankrows: false,
               })
               .map((row) => row.map((cell) => String(cell)));
+
+            const rawRows = sheet["!merges"]?.length
+              ? unrollMergedSheetRows(initialRows, sheet["!merges"])
+              : initialRows;
 
             if (rawRows.length < 2) continue;
 
@@ -352,7 +380,17 @@ export function useParseCatalogFile(): UseParseCatalogFileReturn {
               distinctSchemaFingerprints.add(fp);
               summary.aliasMatchedSheets++;
 
-              const dataRows = rawRows.slice(localMatch.index + 1);
+              const dataRows = rawRows
+                .slice(localMatch.index + 1)
+                .filter(
+                  (r) =>
+                    !isImportSummaryOrFooterRow(
+                      r,
+                      DEFAULT_IMPORT_SUMMARY_KEYWORDS,
+                      localMatch.map.name,
+                      localMatch.map.sku,
+                    ),
+                );
               for (const row of dataRows) {
                 if (mergedRows.length >= MAX_ROW_COUNT) break;
                 const parsed = parseRow(row, localMatch.map, runningRowNumber);
@@ -377,7 +415,7 @@ export function useParseCatalogFile(): UseParseCatalogFileReturn {
 
             // 2. Zero-Template Server Inference (Saved Fingerprint -> Alias -> Gemini Free Tier)
             const sampleRows = rawRows
-              .slice(0, 25)
+              .slice(0, 30)
               .map((r) => r.slice(0, 50).map((c) => String(c).slice(0, 500)));
 
             const provisionalFp = computeHeaderFingerprint(sampleRows[0] ?? []);
@@ -405,6 +443,9 @@ export function useParseCatalogFile(): UseParseCatalogFileReturn {
 
             distinctSchemaFingerprints.add(inferred.headerFingerprint);
             minConfidence = Math.min(minConfidence, inferred.confidence);
+            if (inferred.transformRules.currency !== "USD") {
+              detectedCurrency = inferred.transformRules.currency;
+            }
 
             if (inferred.source === "template_profile") {
               summary.templateProfileHits++;
@@ -515,6 +556,7 @@ export function useParseCatalogFile(): UseParseCatalogFileReturn {
           supplierId: options?.supplierId ?? null,
           learnedProfilesToSave: Array.from(learnedProfilesMap.values()),
           aiSummary: summary,
+          detectedCurrency,
           autoAdvanceToValidation,
           isMultiSchemaBatch,
         };

@@ -62,24 +62,25 @@ export function Navbar() {
         <div className="flex items-center gap-1 md:gap-2">
           <ThemeToggle />
           <Link
+            href="/contacto?origen=Men%C3%BA"
+            className="text-muted-foreground hover:text-foreground focus-visible:ring-ring hidden px-3 py-2 text-sm transition-colors duration-(--motion-micro) outline-none focus-visible:ring-1 lg:block"
+          >
+            Ventas
+          </Link>
+          <Link
             href="/login"
             className="text-muted-foreground hover:text-foreground focus-visible:ring-ring hidden px-3 py-2 text-sm transition-colors duration-(--motion-micro) outline-none focus-visible:ring-1 md:block"
           >
             Iniciar sesión
           </Link>
-          {request ? (
-            <a
-              href={request}
-              {...(whatsapp
-                ? { target: "_blank", rel: "noopener noreferrer" }
-                : {})}
-              className={cn(buttonVariants(), "hidden md:inline-flex")}
-            >
-              Solicitar acceso
-            </a>
-          ) : null}
+          <Link
+            href="/register?plan=starter"
+            className={cn(buttonVariants(), "hidden md:inline-flex")}
+          >
+            Crear cuenta
+          </Link>
           <MobileMenu
-            requestHref={request}
+            requestHref={request ?? "/contacto?origen=Men%C3%BA"}
             requestIsWhatsApp={Boolean(whatsapp)}
           />
         </div>

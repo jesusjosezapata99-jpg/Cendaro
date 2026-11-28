@@ -335,3 +335,29 @@ html.dialog-open body {
 ::-webkit-scrollbar {
   display: none;
 }
+
+/* ── Clean Operational Print Media (Carta & 80mm POS) ── */
+@media print {
+  html,
+  body {
+    background: oklch(1 0 0) !important;
+    color: oklch(0 0 0) !important;
+    height: auto !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+}
+
+/* ── Dedicated Print Styles (Carta & Ticket Térmico POS 80mm) ─────── */
+@media print {
+  html,
+  body {
+    background: oklch(1 0 0) !important;
+    color: oklch(0 0 0) !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+}

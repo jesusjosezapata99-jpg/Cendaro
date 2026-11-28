@@ -5,11 +5,12 @@ import JSZip from "jszip";
 import sharp from "sharp";
 import { z } from "zod/v4";
 
-import type { UserRole } from "@cendaro/validators";
+import type { ImportCurrency, UserRole } from "@cendaro/validators";
 import {
   analyzeProductImagesWithGemini,
   buildSpotlightBoundaryInstruction,
   compileTabularRowsDeterministically,
+  convertImportAmountToUsd,
   createSpotlightedDelimiter,
   evaluateInputGuardrails,
   extractItemsFromDocumentWithGemini,
@@ -20,6 +21,7 @@ import {
   lookupSavedTemplateProfile,
   mapClaimsToUser,
   matchImportedItemsToCatalog,
+  resolveWorkspaceImportRates,
   runInWorkspaceRlsReadonly,
   sanitizeDocumentStructuralContent,
   scanOutputDLP,
@@ -34,7 +36,11 @@ import {
   Container,
   Product,
 } from "@cendaro/db/schema";
-import { can } from "@cendaro/validators";
+import {
+  can,
+  isHelperWorksheetName,
+  unrollMergedSheetRows,
+} from "@cendaro/validators";
 
 import { env } from "~/env";
 import { readBodyWithByteLimit } from "~/lib/request-body-limit";
@@ -68,8 +74,11 @@ interface MatchedItem extends ParsedItem {
 interface ExtractedImage {
   buffer: Buffer;
   index: number;
+  /** 0-based worksheet row index resolved from `xl/drawings/drawing*.xml` when present */
+  anchorRow?: number;
   fileName: string;
   mimeType: string;
+  _url?: string;
 }
 
 const VisionResultSchema = z.object({
@@ -133,7 +142,16 @@ const MAX_REQUEST_BYTES = 10 * 1024 * 1024; // matches the tRPC route's own DoS 
 /** Thrown when an uploaded file exceeds a decompression/size safety limit. */
 class PayloadTooLargeError extends Error {}
 
-const ALLOWED_EXTENSIONS = [".xlsx", ".xls", ".csv", ".pdf"] as const;
+const ALLOWED_EXTENSIONS = [
+  ".xlsx",
+  ".xls",
+  ".csv",
+  ".pdf",
+  ".jpg",
+  ".jpeg",
+  ".png",
+  ".webp",
+] as const;
 const ALLOWED_MIME_TYPES = new Set([
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   "application/vnd.ms-excel",
@@ -141,6 +159,9 @@ const ALLOWED_MIME_TYPES = new Set([
   "application/csv",
   "text/plain",
   "application/pdf",
+  "image/jpeg",
+  "image/png",
+  "image/webp",
 ]);
 
 function sleep(ms: number): Promise<void> {
@@ -399,16 +420,28 @@ async function parseExcel(buffer: ArrayBuffer): Promise<string[][]> {
     sheetRows: MAX_SHEET_ROWS,
   });
   const allRows: string[][] = [];
+  const candidateNames = workbook.SheetNames.filter(
+    (sn) => !isHelperWorksheetName(sn),
+  );
+  const sheetNames =
+    candidateNames.length > 0
+      ? candidateNames
+      : workbook.SheetNames.slice(0, 1);
 
-  for (const sheetName of workbook.SheetNames) {
+  for (const sheetName of sheetNames) {
     const sheet = workbook.Sheets[sheetName];
     if (!sheet) continue;
-    const rows = XLSX.utils.sheet_to_json<string[]>(sheet, {
-      header: 1,
-      defval: "",
-      blankrows: false,
-    });
-    for (const row of rows) {
+    const rawRows = XLSX.utils
+      .sheet_to_json<string[]>(sheet, {
+        header: 1,
+        defval: "",
+        blankrows: false,
+      })
+      .map((r) => r.map((c) => String(c)));
+    const unrolled = sheet["!merges"]?.length
+      ? unrollMergedSheetRows(rawRows, sheet["!merges"])
+      : rawRows;
+    for (const row of unrolled) {
       const cleaned = row.map((cell) =>
         sanitizeDocumentStructuralContent(String(cell)).trim(),
       );
@@ -450,26 +483,82 @@ async function extractImagesFromXlsx(
 ): Promise<ExtractedImage[]> {
   const zip = await JSZip.loadAsync(buffer);
   const entries = Object.entries(zip.files);
-  // Reject before decompressing anything — a zip bomb can carry far more
-  // entries than any real .xlsx workbook ever would (F8.3).
   if (entries.length > MAX_ZIP_ENTRIES) {
     throw new PayloadTooLargeError(
       `El archivo contiene demasiadas entradas comprimidas (> ${MAX_ZIP_ENTRIES})`,
     );
   }
 
+  // Resolve cell-row anchors from `xl/drawings/drawing*.xml` + `_rels/drawing*.xml.rels`
+  // so embedded product photos align with their exact Excel row instead of arbitrary zip order!
+  const mediaPathToRow = new Map<string, number>();
+  for (const [entryPath, zFile] of entries) {
+    if (zFile.dir) continue;
+    const drawMatch = /^xl\/drawings\/(drawing\d+\.xml)$/i.exec(entryPath);
+    if (!drawMatch?.[1]) continue;
+    const drawFile = drawMatch[1];
+    const relsEntry = zip.file(`xl/drawings/_rels/${drawFile}.rels`);
+    if (!relsEntry) continue;
+
+    try {
+      const [drawXml, relsXml] = await Promise.all([
+        zFile.async("string"),
+        relsEntry.async("string"),
+      ]);
+      const rIdToMedia = new Map<string, string>();
+      for (const rMatch of relsXml.matchAll(
+        /<Relationship\b[^>]*\bId="([^"]+)"[^>]*\bTarget="([^"]+)"/gi,
+      )) {
+        const rid = rMatch[1] ?? "";
+        const target = (rMatch[2] ?? "").replace(/^\.\.\//, "xl/");
+        if (rid && target.startsWith("xl/media/")) {
+          rIdToMedia.set(rid, target);
+        }
+      }
+      for (const aMatch of drawXml.matchAll(
+        /<(?:xdr:)?(?:twoCellAnchor|oneCellAnchor)\b[^>]*>([\s\S]*?)<\/(?:xdr:)?(?:twoCellAnchor|oneCellAnchor)>/gi,
+      )) {
+        const block = aMatch[1] ?? "";
+        const fromRowMatch =
+          /<(?:xdr:)?from>[\s\S]*?<(?:xdr:)?row>(\d+)<\/(?:xdr:)?row>/.exec(
+            block,
+          );
+        const blipMatch = /\br:embed="([^"]+)"/.exec(block);
+        if (fromRowMatch?.[1] && blipMatch?.[1]) {
+          const mediaPath = rIdToMedia.get(blipMatch[1]);
+          const rowZeroBased = Number.parseInt(fromRowMatch[1], 10);
+          if (mediaPath && Number.isFinite(rowZeroBased)) {
+            mediaPathToRow.set(mediaPath, rowZeroBased);
+          }
+        }
+      }
+    } catch {
+      // Non-fatal: fall back to natural media order if drawing XML is non-standard
+    }
+  }
+
+  const rawMediaEntries = entries
+    .filter(([path, file]) => {
+      if (file.dir || !path.startsWith("xl/media/")) return false;
+      const ext = path.split(".").pop()?.toLowerCase() ?? "";
+      return IMAGE_EXTENSIONS.has(ext);
+    })
+    .sort(([pathA], [pathB]) => {
+      const rowA = mediaPathToRow.get(pathA);
+      const rowB = mediaPathToRow.get(pathB);
+      if (rowA !== undefined && rowB !== undefined) return rowA - rowB;
+      if (rowA !== undefined) return -1;
+      if (rowB !== undefined) return 1;
+      return pathA.localeCompare(pathB, undefined, { numeric: true });
+    });
+
   const images: ExtractedImage[] = [];
   let idx = 0;
   let uncompressedBytes = 0;
 
-  for (const [path, file] of entries) {
-    if (images.length >= MAX_TOTAL_IMAGES) break; // Stop decompressing once we have enough
-    if (file.dir) continue;
-    // Images in XLSX are stored in xl/media/
-    if (!path.startsWith("xl/media/")) continue;
+  for (const [path, file] of rawMediaEntries) {
+    if (images.length >= MAX_TOTAL_IMAGES) break;
     const ext = path.split(".").pop()?.toLowerCase() ?? "";
-    if (!IMAGE_EXTENSIONS.has(ext)) continue;
-
     const data = await file.async("nodebuffer");
     uncompressedBytes += data.length;
     if (uncompressedBytes > MAX_ZIP_UNCOMPRESSED_BYTES) {
@@ -485,6 +574,7 @@ async function extractImagesFromXlsx(
     images.push({
       buffer: compressed,
       index: idx++,
+      anchorRow: mediaPathToRow.get(path),
       fileName: path.split("/").pop() ?? `image_${idx}`,
       mimeType,
     });
@@ -1072,7 +1162,10 @@ export async function POST(request: NextRequest) {
     let containerId: string;
     let uploadedFilename = "packing-list.xlsx";
     let rawPdfBase64: string | undefined;
+    let rawImageBase64: string | undefined;
+    let rawImageMime: "image/jpeg" | "image/png" | "image/webp" | undefined;
     let isPdfSource = false;
+    let isImageSource = false;
 
     if (contentType.includes("application/json")) {
       // ═══ JSON PATH: Client-parsed Excel/CSV data (chunked) ═══
@@ -1132,10 +1225,10 @@ export async function POST(request: NextRequest) {
       containerId = formContainerId;
       uploadedFilename = file.name || "documento";
 
-      if (file.size > 4 * 1024 * 1024) {
+      if (file.size > 10 * 1024 * 1024) {
         return NextResponse.json(
           {
-            error: `Archivo demasiado grande para subida directa (${(file.size / 1024 / 1024).toFixed(1)}MB). Máximo: 4MB. Para archivos más grandes, usa formato Excel — se procesa en el navegador sin límite de tamaño.`,
+            error: `Archivo demasiado grande para subida directa (${(file.size / 1024 / 1024).toFixed(1)}MB). Máximo directo: 10MB.`,
           },
           { status: 413 },
         );
@@ -1152,7 +1245,7 @@ export async function POST(request: NextRequest) {
         return NextResponse.json(
           {
             error:
-              "Formato no soportado. Use Excel (.xlsx/.xls), CSV (.csv) o PDF",
+              "Formato no soportado. Use Excel (.xlsx/.xls), CSV (.csv), PDF o Imagen (.jpg/.png/.webp)",
           },
           { status: 400 },
         );
@@ -1171,6 +1264,19 @@ export async function POST(request: NextRequest) {
           : [];
         rows = parsedRows;
         extractedImages = images;
+      } else if (/\.(jpg|jpeg|png|webp)$/.test(fileName)) {
+        isImageSource = true;
+        const normalizedImg = await sharp(Buffer.from(buffer), {
+          limitInputPixels: MAX_INPUT_PIXELS,
+        })
+          .rotate()
+          .resize(2048, 2048, { fit: "inside", withoutEnlargement: true })
+          .jpeg({ quality: 88 })
+          .toBuffer();
+        rawImageBase64 = normalizedImg.toString("base64");
+        rawImageMime = "image/jpeg";
+        rows = [["[Fotografía de packing list / factura]"]];
+        extractedImages = [];
       } else {
         isPdfSource = true;
         rawPdfBase64 = Buffer.from(buffer).toString("base64");
@@ -1215,19 +1321,25 @@ export async function POST(request: NextRequest) {
 
         const promptCfg = await loadPromptConfig(tx, member.workspaceId);
         const catalogSnap = await buildCatalogContext(tx, member.workspaceId);
-        const savedProfile = !isPdfSource
-          ? await lookupSavedTemplateProfile(
-              tx,
-              member.workspaceId,
-              "packing_list",
-              rows.slice(0, 25),
-            )
-          : null;
+        const importRates = await resolveWorkspaceImportRates(
+          tx,
+          member.workspaceId,
+        );
+        const savedProfile =
+          !isPdfSource && !isImageSource
+            ? await lookupSavedTemplateProfile(
+                tx,
+                member.workspaceId,
+                "packing_list",
+                rows.slice(0, 30),
+              )
+            : null;
 
         return {
           config: promptCfg,
           catalogContext: catalogSnap.context,
           catalogProducts: catalogSnap.products,
+          importRates,
           savedProfile,
         };
       },
@@ -1240,8 +1352,13 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const { config, catalogContext, catalogProducts, savedProfile } =
-      workspaceSnapshot;
+    const {
+      config,
+      catalogContext,
+      catalogProducts,
+      importRates,
+      savedProfile,
+    } = workspaceSnapshot;
     const fewShotText = config
       ? buildFewShotExamples(config.fewShotExamples)
       : "";
@@ -1251,34 +1368,61 @@ export async function POST(request: NextRequest) {
       const maxCols = rows.reduce((acc, r) => Math.max(acc, r.length), 0);
       let extractedItems: ParsedItem[] = [];
       let promptSourceLabel = "gemini-free-tier";
+      let detectedCurrency: ImportCurrency = "USD";
+      let headerRowOffset = 1;
+      let learnedProfilePayload: {
+        headerFingerprint: string;
+        sampleHeaders: string[];
+        columnMapping: Record<string, number>;
+        transformRules: Record<string, unknown>;
+      } | null = null;
 
-      if (isPdfSource || maxCols <= 1) {
+      if (isPdfSource || isImageSource || maxCols <= 1) {
         const joinedText = rows
           .map((r) => r.join(" "))
-          .filter((l) => l !== "[PDF escaneado o multimodal]")
+          .filter(
+            (l) =>
+              l !== "[PDF escaneado o multimodal]" &&
+              l !== "[Fotografía de packing list / factura]",
+          )
           .join("\n");
         const docRes = await extractItemsFromDocumentWithGemini({
           workspaceId: member.workspaceId,
           userId: user.id,
           filename: uploadedFilename,
           targetDomain: "packing_list",
-          extractedText: joinedText,
+          extractedText: joinedText || undefined,
           pdfBase64: rawPdfBase64,
+          imageBase64: rawImageBase64,
+          imageMimeType: rawImageMime,
           customContext: [config?.businessContext ?? "", fewShotText]
             .filter(Boolean)
             .join("\n"),
         });
         promptSourceLabel = `${docRes.provider}:${docRes.model}`;
-        extractedItems = docRes.items.map((it) => ({
-          original_name: it.nameOriginal ?? it.name,
-          name_es: it.name,
-          quantity: Math.max(1, it.quantity || 1),
-          unit_cost: it.unitCost,
-          weight_kg: it.weightKg,
-          sku_hint: it.skuAutoGenerated ? null : it.sku,
-          category_hint: it.categoryRaw ?? null,
-          confidence: Math.round(it.confidence * 100),
-        }));
+        detectedCurrency = docRes.currency;
+        extractedItems = docRes.items
+          .filter((it) => it.quantity > 0 || (it.unitCost ?? 0) > 0)
+          .map((it) => {
+            const usdCost =
+              detectedCurrency !== "USD" && it.unitCost !== null
+                ? convertImportAmountToUsd(
+                    it.unitCost,
+                    detectedCurrency,
+                    importRates,
+                  ).amountUsd
+                : it.unitCost;
+            return {
+              original_name: it.nameOriginal ?? it.name,
+              name_es: it.name,
+              quantity: it.quantity > 0 ? it.quantity : 1,
+              unit_cost: usdCost,
+              weight_kg: it.weightKg,
+              sku_hint: it.skuAutoGenerated ? null : it.sku,
+              category_hint: it.categoryRaw ?? null,
+              confidence: Math.round(it.confidence * 100),
+            };
+          });
       } else {
         // Tabular path: 1 schema inference call (or 0 calls on saved profile/alias) + deterministic row compile
         const schema = await inferTabularSchema({
@@ -1287,17 +1431,41 @@ export async function POST(request: NextRequest) {
           input: {
             targetDomain: "packing_list",
             filename: uploadedFilename,
-            sampleRows: rows.slice(0, 25),
+            sampleRows: rows.slice(0, 30),
             totalRowCount: rows.length,
           },
           savedProfile,
         });
+        headerRowOffset = schema.headerRowIndex + 1;
+        detectedCurrency = schema.transformRules.currency;
         promptSourceLabel =
           schema.source === "template_profile"
             ? `huella:${schema.matchedProfileName ?? "guardada"}`
             : schema.source;
 
-        const compiled = compileTabularRowsDeterministically(rows, schema);
+        if (
+          schema.source !== "template_profile" &&
+          schema.headerFingerprint !== "0".repeat(64) &&
+          Object.keys(schema.columnMapping).length >= 1
+        ) {
+          learnedProfilePayload = {
+            headerFingerprint: schema.headerFingerprint,
+            sampleHeaders: schema.detectedHeaders.slice(0, 50),
+            columnMapping: schema.columnMapping,
+            transformRules: schema.transformRules as unknown as Record<
+              string,
+              unknown
+            >,
+          };
+        }
+
+        const compiled = compileTabularRowsDeterministically(
+          rows,
+          schema,
+        ).filter(
+          // Drop residual zero-quantity footer/summary rows so they never become fake quantity=1 items
+          (it) => it.quantity > 0 || (it.unitCost ?? 0) > 0,
+        );
 
         // Batch-translate foreign (Chinese/English) item names & infer categories in <= 1 Gemini call per 60 items
         const translationZod = z.object({
@@ -1364,11 +1532,19 @@ export async function POST(request: NextRequest) {
 
         extractedItems = compiled.map((it, idx) => {
           const tr = translatedMap.get(idx);
+          const usdCost =
+            detectedCurrency !== "USD" && it.unitCost !== null
+              ? convertImportAmountToUsd(
+                  it.unitCost,
+                  detectedCurrency,
+                  importRates,
+                ).amountUsd
+              : it.unitCost;
           return {
             original_name: it.nameOriginal ?? it.name,
             name_es: tr?.name_es ?? it.name,
-            quantity: Math.max(1, it.quantity || 1),
-            unit_cost: it.unitCost,
+            quantity: it.quantity > 0 ? it.quantity : 1,
+            unit_cost: usdCost,
             weight_kg: it.weightKg,
             sku_hint: it.skuAutoGenerated ? null : it.sku,
             category_hint: it.categoryRaw ?? tr?.category_hint ?? null,
@@ -1377,18 +1553,44 @@ export async function POST(request: NextRequest) {
         });
       }
 
-      // Parallel multimodal vision analysis on binary embedded images (when present)
-      const binaryImages = extractedImages
+      // Hydrate Storage-referenced `imageUrls` (JSON chunk path) as well as inline buffers
+      const hydratedImages = await Promise.all(
+        extractedImages.slice(0, MAX_TOTAL_IMAGES).map(async (img) => {
+          if (img.buffer.length > 0) return img;
+          if (!img._url) return img;
+          try {
+            const r = await fetch(img._url, {
+              signal: AbortSignal.timeout(8_000),
+            });
+            if (!r.ok) return img;
+            const ab = await r.arrayBuffer();
+            if (ab.byteLength === 0 || ab.byteLength > 10 * 1024 * 1024) {
+              return img;
+            }
+            const compressed = await compressImage(Buffer.from(ab));
+            return { ...img, buffer: compressed };
+          } catch {
+            return img;
+          }
+        }),
+      );
+
+      const binaryImages = hydratedImages
         .filter((img) => img.buffer.length > 0)
         .map((img) => {
           const mimeType: "image/png" | "image/jpeg" | "image/webp" =
             img.mimeType === "image/png" || img.mimeType === "image/webp"
               ? img.mimeType
               : "image/jpeg";
+          const alignedItemIdx =
+            img.anchorRow !== undefined
+              ? Math.max(0, img.anchorRow - headerRowOffset)
+              : img.index;
           return {
-            index: img.index,
+            index: alignedItemIdx,
             mimeType,
             base64Data: img.buffer.toString("base64"),
+            urlRef: img._url ?? null,
           };
         });
 
@@ -1412,6 +1614,13 @@ export async function POST(request: NextRequest) {
             )
           : Promise.resolve([]),
       ]);
+
+      const urlByItemIdx = new Map<number, string>();
+      for (const bImg of binaryImages) {
+        if (bImg.urlRef) {
+          urlByItemIdx.set(bImg.index, bImg.urlRef);
+        }
+      }
 
       const matchedItems: MatchedItem[] = extractedItems.map((item, idx) => {
         const sem = semanticMatches[idx];
@@ -1438,7 +1647,7 @@ export async function POST(request: NextRequest) {
           suggested_product_name: sem?.matchedProductName ?? null,
           match_type: matchType,
           match_confidence: sem ? Math.round(sem.confidence * 100) : 0,
-          image_url: null,
+          image_url: urlByItemIdx.get(idx) ?? null,
           image_description: vis
             ? `${vis.product_name_es} (${vis.material}, ${vis.colors.join("/")})`.slice(
                 0,
@@ -1479,6 +1688,8 @@ export async function POST(request: NextRequest) {
         items: matchedItems,
         stats,
         promptSource: promptSourceLabel,
+        detectedCurrency,
+        learnedProfile: learnedProfilePayload,
       });
     }
 

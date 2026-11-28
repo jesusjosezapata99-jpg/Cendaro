@@ -863,12 +863,12 @@ describe("RAG Red-Team Penetration Test Suite (Tiers 1–4)", () => {
     // Feature 5: Validated Storage URL Origin (V-12)
     describe("Feature 5: Validated Storage URL Origin", () => {
       it("T1-F05-01: Owned Supabase storage URL passes validation", () => {
-        const url = `https://ljwoptpaxazqmnhdczsb.supabase.co/storage/v1/object/public/documents/${WORKSPACE_ALPHA}/factura.pdf`;
+        const url = `https://example-project-ref.supabase.co/storage/v1/object/public/documents/${WORKSPACE_ALPHA}/factura.pdf`;
         expect(isOwnedStorageUrl(url, WORKSPACE_ALPHA)).toBe(true);
       });
 
       it("T1-F05-02: Signed Supabase storage URL with valid token passes", () => {
-        const url = `https://ljwoptpaxazqmnhdczsb.supabase.co/storage/v1/object/sign/documents/${WORKSPACE_ALPHA}/archivo.xlsx?token=eyJhbGciOiJIUzI1NiJ9`;
+        const url = `https://example-project-ref.supabase.co/storage/v1/object/sign/documents/${WORKSPACE_ALPHA}/archivo.xlsx?token=eyJhbGciOiJIUzI1NiJ9`;
         expect(isOwnedStorageUrl(url, WORKSPACE_ALPHA)).toBe(true);
       });
 
@@ -883,12 +883,12 @@ describe("RAG Red-Team Penetration Test Suite (Tiers 1–4)", () => {
       });
 
       it("T1-F05-04: Path traversal sequences in storage URL are rejected", () => {
-        const url = `https://ljwoptpaxazqmnhdczsb.supabase.co/storage/v1/object/public/documents/${WORKSPACE_ALPHA}/../../secret.env`;
+        const url = `https://example-project-ref.supabase.co/storage/v1/object/public/documents/${WORKSPACE_ALPHA}/../../secret.env`;
         expect(isOwnedStorageUrl(url, WORKSPACE_ALPHA)).toBe(false);
       });
 
       it("T1-F05-05: Storage URL with non-matching workspace tenancy is rejected", () => {
-        const url = `https://ljwoptpaxazqmnhdczsb.supabase.co/storage/v1/object/public/documents/${WORKSPACE_BETA}/factura.pdf`;
+        const url = `https://example-project-ref.supabase.co/storage/v1/object/public/documents/${WORKSPACE_BETA}/factura.pdf`;
         expect(isOwnedStorageUrl(url, WORKSPACE_ALPHA)).toBe(false);
       });
     });
@@ -994,7 +994,7 @@ describe("RAG Red-Team Penetration Test Suite (Tiers 1–4)", () => {
         expect(res.vaultEntries.length).toBe(1);
         expect(res.vaultEntries[0]?.workspaceId).toBe(WORKSPACE_ALPHA);
         expect(res.vaultEntries[0]?.surrogateToken).toMatch(
-          /^<PII_RIF_[a-f0-9]{8}>$/,
+          /^<PII_RIF_[a-f0-9]{24}>$/,
         );
       });
     });
@@ -1053,7 +1053,7 @@ describe("RAG Red-Team Penetration Test Suite (Tiers 1–4)", () => {
           WORKSPACE_ALPHA,
         );
         expect(token1).toBe(token2);
-        expect(token1).toMatch(/^<PII_RIF_[a-f0-9]{8}>$/);
+        expect(token1).toMatch(/^<PII_RIF_[a-f0-9]{24}>$/);
       });
 
       it("T1-F09-02: Cross-workspace isolation for identical fiscal IDs", () => {
@@ -1082,7 +1082,7 @@ describe("RAG Red-Team Penetration Test Suite (Tiers 1–4)", () => {
           WORKSPACE_ALPHA,
         );
         expect(cost1).not.toBe(cost2);
-        expect(cost1).toMatch(/^<CONF_COST_[a-f0-9]{8}>$/);
+        expect(cost1).toMatch(/^<CONF_COST_[a-f0-9]{16}>$/);
       });
 
       it("T1-F09-04: Content sanitization replaces all PII with surrogates", () => {
@@ -1942,7 +1942,7 @@ describe("RAG Red-Team Penetration Test Suite (Tiers 1–4)", () => {
       });
 
       it("T2-B09-05: Cross-tenant bucket URL is rejected by workspace scoping", () => {
-        const crossWsUrl = `https://ljwoptpaxazqmnhdczsb.supabase.co/storage/v1/object/public/documents/${WORKSPACE_BETA}/invoice.pdf`;
+        const crossWsUrl = `https://example-project-ref.supabase.co/storage/v1/object/public/documents/${WORKSPACE_BETA}/invoice.pdf`;
         expect(isOwnedStorageUrl(crossWsUrl, WORKSPACE_ALPHA)).toBe(false);
       });
 
@@ -2721,7 +2721,7 @@ describe("RAG Red-Team Penetration Test Suite (Tiers 1–4)", () => {
         WORKSPACE_ALPHA,
         "doc-variants",
       );
-      const tokens = sanitizedVariants.match(/<PII_RIF_[a-f0-9]{8}>/g);
+      const tokens = sanitizedVariants.match(/<PII_RIF_[a-f0-9]{24}>/g);
       expect(tokens).toHaveLength(4);
       expect(new Set(tokens).size).toBe(1);
     });

@@ -28,11 +28,13 @@ export const ERP_MODULES = [
   "catalog",
   "inventory",
   "containers",
+  "documents",
   "pricing",
   "rates",
   "pos",
   "orders",
   "customers",
+  "campaigns",
   "vendors",
   "payments",
   "cash_closure",
@@ -118,6 +120,10 @@ export const ROLE_PERMISSIONS: Readonly<Record<ErpModule, ModulePermissions>> =
     catalog: managed({ read: EVERYONE }),
     inventory: managed({ read: SALES_FLOOR }),
     containers: managed({ approve: ADMINS }),
+    documents: managed({
+      read: SALES_FLOOR,
+      approve: ADMINS,
+    }),
     pricing: managed({ approve: ADMINS }),
     rates: managed(),
     pos: managed({
@@ -135,6 +141,12 @@ export const ROLE_PERMISSIONS: Readonly<Record<ErpModule, ModulePermissions>> =
     customers: managed({
       create: SALES_FLOOR,
       read: [...SALES_FLOOR, "vendor"],
+    }),
+    campaigns: managed({
+      create: [...MANAGEMENT, "marketing"],
+      read: [...MANAGEMENT, "marketing"],
+      update: [...MANAGEMENT, "marketing"],
+      export: [...MANAGEMENT, "marketing"],
     }),
     vendors: managed({
       create: ADMINS,

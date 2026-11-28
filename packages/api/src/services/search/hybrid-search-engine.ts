@@ -75,12 +75,14 @@ import {
   isGenerativeAiConfigured,
 } from "../ai/gemini-structured";
 import {
+  areRagGuardrailsEnabled,
   buildSearchQuerySkipPiiSet,
   evaluateInputGuardrails,
   generateEmbedding,
   logRagAuditEvent,
   RagEmbeddingProviderError,
   RagGuardrailViolationError,
+  resolveActiveEmbeddingModelId,
   resolveActiveEmbeddingProviderName,
   sanitizeDocumentStructuralContent,
   searchRagChunks,
@@ -447,7 +449,7 @@ export async function executeSemanticHybridSearch(
     };
   }
 
-  if (process.env.ENABLE_RAG_GUARDRAILS !== "false") {
+  if (areRagGuardrailsEnabled()) {
     const decision = evaluateInputGuardrails(sanitizedQuery);
     if (!decision.passed) {
       const latencyMs = Date.now() - startedAt;
@@ -502,8 +504,10 @@ export async function executeSemanticHybridSearch(
   const maskedQuery = maskSearchQueryForExternalAi(sanitizedQuery, workspaceId);
   const foldedMasked = foldSearchText(maskedQuery);
   let providerName: "openai" | "gemini" | "local";
+  let modelId: string;
   try {
     providerName = resolveActiveEmbeddingProviderName();
+    modelId = resolveActiveEmbeddingModelId();
   } catch {
     return {
       query: input.q,
@@ -515,7 +519,9 @@ export async function executeSemanticHybridSearch(
     };
   }
 
-  const cacheKey = sha256Hex(`${workspaceId}|${providerName}|${foldedMasked}`);
+  const cacheKey = sha256Hex(
+    `${workspaceId}|${providerName}|${modelId}|${foldedMasked}`,
+  );
   let queryEmbedding = embeddingQueryCache.get(cacheKey);
   let fromCache = true;
 
@@ -536,6 +542,7 @@ export async function executeSemanticHybridSearch(
     try {
       queryEmbedding = await generateEmbedding(maskedQuery, {
         timeoutMs: 3_500,
+        taskType: "RETRIEVAL_QUERY",
       });
       embeddingQueryCache.set(cacheKey, queryEmbedding);
     } catch (err) {
@@ -618,7 +625,76 @@ export async function executeSemanticHybridSearch(
             .orderBy(asc(distanceExpr))
             .limit(candidateLimit);
 
-          if (rows.length === 0) {
+          // Second lexical leg: capture exact SKU/barcode/token matches even if unindexed in `product_embedding`
+          const escapedQ = escapeLikeSql(sanitizedQuery.slice(0, 80));
+          const lexRows =
+            escapedQ.length >= 2
+              ? await tx
+                  .select({
+                    id: Product.id,
+                    sku: Product.sku,
+                    name: Product.name,
+                    status: Product.status,
+                    brandName: Brand.name,
+                    categoryName: Category.name,
+                    searchDocument: sql<string>`concat_ws(' | ', ${Product.sku}, ${Product.name}, coalesce(${Product.barcode}, ''))`,
+                    distance: sql<number>`0.42`,
+                  })
+                  .from(Product)
+                  .leftJoin(
+                    Brand,
+                    and(
+                      eq(Product.brandId, Brand.id),
+                      eq(Brand.workspaceId, workspaceId),
+                    ),
+                  )
+                  .leftJoin(
+                    Category,
+                    and(
+                      eq(Product.categoryId, Category.id),
+                      eq(Category.workspaceId, workspaceId),
+                    ),
+                  )
+                  .where(
+                    and(
+                      eq(Product.workspaceId, workspaceId),
+                      or(
+                        sql`pg_catalog.translate(lower(${Product.name}), ${SQL_ACCENT_FROM}, ${SQL_ACCENT_TO}) LIKE ${`%${escapeLikeSql(foldSearchText(sanitizedQuery))}%`} ESCAPE '\\'`,
+                        sql`lower(${Product.sku}) LIKE ${`%${escapedQ.toLowerCase()}%`} ESCAPE '\\'`,
+                        sql`lower(coalesce(${Product.barcode}, '')) LIKE ${`%${escapedQ.toLowerCase()}%`} ESCAPE '\\'`,
+                      ),
+                    ),
+                  )
+                  .limit(Math.min(15, input.limit * 2))
+              : [];
+
+          const seenProdIds = new Set(rows.map((r) => r.id));
+          const mergedRows = [...rows];
+          for (const lr of lexRows) {
+            if (!seenProdIds.has(lr.id)) {
+              seenProdIds.add(lr.id);
+              mergedRows.push(lr);
+            }
+          }
+
+          if (typeof execFn === "function") {
+            try {
+              const unindexedCheck = (await execFn.call(
+                tx,
+                sql`SELECT 1 AS missing FROM public.product p LEFT JOIN public.product_embedding pe ON pe.product_id = p.id AND pe.workspace_id = p.workspace_id WHERE p.workspace_id = ${workspaceId}::uuid AND p.status = 'active' AND pe.product_id IS NULL LIMIT 1`,
+              )) as { rows?: unknown[] } | undefined;
+              if (
+                Array.isArray(unindexedCheck?.rows) &&
+                unindexedCheck.rows.length > 0
+              ) {
+                needsBootstrap = true;
+              }
+            } catch {
+              // Ignore on mock DBs or pre-038 schemas
+            }
+          }
+
+          if (mergedRows.length === 0) {
             const existingAny = await tx
               .select({ id: ProductEmbedding.productId })
               .from(ProductEmbedding)
@@ -629,15 +705,23 @@ export async function executeSemanticHybridSearch(
             }
           } else {
             // Hybrid Reciprocal Rank Fusion (RRF k = 60): combines vector rank + lexical overlap rank
-            const scored = rows.map((r, vecIdx) => {
+            const scored = mergedRows.map((r, idx) => {
+              const isVectorCandidate = idx < rows.length;
               const rawDist = Number(r.distance);
               const distance = Number.isNaN(rawDist) ? 1.0 : rawDist;
-              const similarity = Math.max(0, Math.min(1, 1 - distance));
+              const similarity = isVectorCandidate
+                ? Math.max(0, Math.min(1, 1 - distance))
+                : 0;
               const docTokens = extractLexicalTokens(
                 r.searchDocument || `${r.sku} ${r.name}`,
               );
               const lexScore = computeLexicalOverlap(queryTokens, docTokens);
-              return { row: r, vecRank: vecIdx + 1, similarity, lexScore };
+              return {
+                row: r,
+                vecRank: isVectorCandidate ? idx + 1 : candidateLimit + 50,
+                similarity,
+                lexScore,
+              };
             });
 
             const byLexical = [...scored].sort(
@@ -773,35 +857,23 @@ export async function executeSemanticHybridSearch(
       };
     });
 
-  // One-time non-blocking delta warmup if workspace catalog hasn't been embedded yet
+  // Non-blocking cursor delta backfill across batches of 250 until 100% of active catalog is indexed
   if (
     shouldBootstrapCatalogEmbeddings &&
     !bootstrappedEmbeddingWorkspaces.get(workspaceId)
   ) {
     bootstrappedEmbeddingWorkspaces.set(workspaceId, true);
     ctx.afterCommit.push(async (poolDb) => {
-      const ids = await runReadonlyIfSupported(
-        poolDb,
-        workspaceId,
-        async (tx) => {
-          const prods = await tx
-            .select({ id: Product.id })
-            .from(Product)
-            .where(
-              and(
-                eq(Product.workspaceId, workspaceId),
-                eq(Product.status, "active"),
-              ),
-            )
-            .limit(80);
-          return prods.map((p) => p.id);
-        },
-      );
-      if (ids.length > 0) {
-        await syncWorkspaceProductEmbeddings(poolDb, workspaceId, {
-          productIds: ids,
-          maxBatchLimit: 80,
-        });
+      const MAX_BACKFILL_BATCHES = 8; // Up to 2,000 products per background warmup cycle
+      for (let b = 0; b < MAX_BACKFILL_BATCHES; b++) {
+        const syncRes = await syncWorkspaceProductEmbeddings(
+          poolDb,
+          workspaceId,
+          { maxBatchLimit: 250 },
+        );
+        if (!syncRes.tableAvailable || syncRes.synced === 0) {
+          break;
+        }
       }
     });
   }
@@ -1439,6 +1511,42 @@ export function parseDeterministicQuickIntent(
         )
         .replace(/[?¿!¡]+$/g, "")
         .trim(),
+    };
+  }
+
+  // 26. Marketing RFM Segments ("clientes campeones", "clientes en riesgo de fuga", "segmentación RFM")
+  if (
+    /\b(segmentos?\s+rfm|matriz\s+rfm|clientes?\s+(?:campeones?|leales?|en\s+riesgo(?:\s+de\s+fuga)?|inactivos?|perdidos?|hibernando|vip))\b/.test(
+      folded,
+    )
+  ) {
+    return {
+      intent: "customer_rfm_segments",
+      searchTerm: extractSubjectAfterPreposition(folded),
+    };
+  }
+
+  // 27. Replenishment Radar ("qué clientes toca recomprar", "radar de reposición", "oportunidades de recompra")
+  if (
+    /\b(radar\s+de\s+(?:reposicion|recompra)|oportunidades?\s+de\s+(?:recompra|reposicion)|clientes?\s+(?:listos?\s+para\s+recomprar|que\s+toca(?:n)?\s+recomprar|por\s+reponer))\b/.test(
+      folded,
+    )
+  ) {
+    return {
+      intent: "replenishment_opportunities",
+      searchTerm: extractSubjectAfterPreposition(folded),
+    };
+  }
+
+  // 28. Grounded Document RAG Q&A ("qué dice el packing list...", "según el BL / contrato / DUA / documento...")
+  if (
+    /\b(que\s+dice\s+el\s+(?:packing\s+list|documento|contrato|bl|manifiesto)|segun\s+(?:el|los)\s+(?:packing\s+list|documentos?|contratos?|facturas?\s+de\s+compra|dua|dva|bl)|buscar?\s+en\s+(?:los\s+)?documentos?|clausula|conocimiento\s+de\s+embarque|declaracion\s+aduanera)\b/.test(
+      folded,
+    )
+  ) {
+    return {
+      intent: "document_rag_qa",
+      searchTerm: rawQuery.trim().slice(0, 120),
     };
   }
 
@@ -2109,12 +2217,105 @@ export async function executeQuickAiQuery(
       }
       break;
     }
+    case "document_rag_qa": {
+      if (
+        !can(role, "orders", "read") ||
+        !(await isModuleEnabled(ctx, "orders"))
+      ) {
+        return buildAccessDeniedResponse(
+          input.q,
+          activeIntent.intent,
+          source,
+          "Archivo Documental IA",
+          startedAt,
+        );
+      }
+      break;
+    }
+    case "customer_rfm_segments":
+    case "replenishment_opportunities": {
+      const canSeeMarketing =
+        (can(role, "campaigns", "read") &&
+          (await isModuleEnabled(ctx, "campaigns"))) ||
+        (can(role, "customers", "read") &&
+          (await isModuleEnabled(ctx, "customers")));
+      if (!canSeeMarketing) {
+        return buildAccessDeniedResponse(
+          input.q,
+          activeIntent.intent,
+          source,
+          "Inteligencia de Clientes y Recompra",
+          startedAt,
+        );
+      }
+      break;
+    }
     case "daily_pulse":
     case "erp_help":
     case "exchange_rate": {
       // Role-scoped internally so every active workspace member gets tailored answers
       break;
     }
+  }
+
+  // Document RAG Q&A runs outside `runReadonlyIfSupported` so embeddings/reranker/synthesis
+  // never hold a Supavisor connection open during external AI calls.
+  if (activeIntent.intent === "document_rag_qa") {
+    const { answerWorkspaceDocumentsQuestion } = await import("../rag");
+    const qaRes = await answerWorkspaceDocumentsQuestion(
+      {
+        db: ctx.db,
+        workspace: {
+          workspaceId,
+          role,
+        },
+        user: { id: ctx.user.id, vendorId: vendorId ?? undefined },
+      },
+      {
+        query: input.q,
+        topK: 5,
+      },
+    );
+
+    const kpis: QuickQueryKpi[] = [
+      {
+        label: "Citas verificadas",
+        value: String(qaRes.citations.length),
+        tone: qaRes.citations.length > 0 ? "info" : "neutral",
+      },
+    ];
+    if (qaRes.tabularSummary) {
+      kpis.unshift({
+        label: "Unidades (SQL)",
+        value: String(qaRes.tabularSummary.totalQuantity),
+        tone: "success",
+      });
+    }
+
+    return {
+      query: input.q,
+      intent: "document_rag_qa",
+      source,
+      headline: "Consulta sobre documentos indexados",
+      summary: qaRes.answer,
+      kpis,
+      items: qaRes.citations.slice(0, 5).map((cit, idx) => ({
+        id: cit.chunkId ?? `${cit.documentId}-${idx}`,
+        title: cit.documentNumber
+          ? `${cit.title} (${cit.documentNumber})`
+          : cit.title,
+        subtitle: cit.snippet,
+        badgeText: cit.pageNumber
+          ? `Pág. ${cit.pageNumber}`
+          : `${Math.round(cit.similarity * 100)}%`,
+        badgeTone: "info",
+        href: cit.href ?? `/documents?doc=${cit.documentId}`,
+      })),
+      deepLink: { label: "Abrir Documentos IA", href: "/documents" },
+      latencyMs: Date.now() - startedAt,
+      resolvedIntentObject: activeIntent,
+      guardrailBlocked,
+    };
   }
 
   const canNavigateInventoryPage =
@@ -3298,6 +3499,29 @@ export async function executeQuickAiQuery(
               href: `/containers/${c.id}`,
             })),
             deepLink: { label: "Abrir contenedores", href: "/containers" },
+            latencyMs: Date.now() - startedAt,
+          };
+        }
+
+        case "customer_rfm_segments":
+        case "replenishment_opportunities": {
+          // Delegated to CRM Intelligence handler (Phase F8 wires full snapshot + live calculation)
+          const { executeMarketingCopilotIntent } =
+            await import("./copilot-domain-handlers");
+          return executeMarketingCopilotIntent(domainEnv);
+        }
+
+        default: {
+          return {
+            query: input.q,
+            intent: activeIntent.intent,
+            source,
+            headline: "Consulta operativa",
+            summary:
+              "Usa el Centro de Documentos IA o el buscador semántico para ampliar esta consulta.",
+            kpis: [],
+            items: [],
+            deepLink: { label: "Abrir Documentos IA", href: "/documents" },
             latencyMs: Date.now() - startedAt,
           };
         }

@@ -130,6 +130,10 @@ export function CatalogImportWizard() {
   const hasRestored = useRef(false);
   const [wasRestored, setWasRestored] = useState(false);
   const [isMatchingSemantic, setIsMatchingSemantic] = useState(false);
+  const [sourceCurrencyOverride, setSourceCurrencyOverride] = useState<
+    "USD" | "CNY" | "EUR" | "VES" | null
+  >(null);
+  const [exchangeRateInput, setExchangeRateInput] = useState<string>("");
 
   useEffect(() => {
     if (hasRestored.current) return;
@@ -176,7 +180,13 @@ export function CatalogImportWizard() {
         unresolvedCategories: _u,
         ...persistable
       } = state;
-      sessionStorage.setItem(STORAGE_KEY, JSON.stringify(persistable));
+      const serialized = JSON.stringify(persistable);
+      // Skip sessionStorage serialization when payload > 3.5 MB (e.g. 10,000-row sheets)
+      if (serialized.length <= 3_500_000) {
+        sessionStorage.setItem(STORAGE_KEY, serialized);
+      } else {
+        sessionStorage.removeItem(STORAGE_KEY);
+      }
     } catch {
       // Storage full or unavailable — silently ignore
     }
@@ -204,6 +214,19 @@ export function CatalogImportWizard() {
   const saveProfileMutation = useMutation(
     trpc.aiImport.saveTemplateProfile.mutationOptions(),
   );
+  const translateItemsMutation = useMutation(
+    trpc.aiImport.translateItems.mutationOptions(),
+  );
+
+  const effectiveSourceCurrency =
+    sourceCurrencyOverride ?? state.parseResult?.detectedCurrency ?? "USD";
+  const fxRatesQuery = useQuery({
+    ...trpc.aiImport.resolveImportCurrencyRates.queryOptions({
+      targetDomain: "catalog",
+      currency: effectiveSourceCurrency,
+    }),
+    enabled: effectiveSourceCurrency !== "USD",
+  });
 
   const enrichRowsWithSemanticMatch = useCallback(
     async (rows: ParsedCatalogRow[]): Promise<ParsedCatalogRow[]> => {
@@ -411,14 +434,55 @@ export function CatalogImportWizard() {
     onValidate(enriched, state.headerMap);
   };
 
+  const handleTranslateValidatedRows = async () => {
+    if (state.validatedRows.length === 0) return;
+    try {
+      const slice = state.validatedRows.slice(0, 600);
+      const translated = await translateItemsMutation.mutateAsync({
+        targetDomain: "catalog",
+        items: slice.map((r, idx) => ({
+          idx,
+          name: r.name,
+          category: r.categoryRaw ?? null,
+        })),
+      });
+      if (translated.length === 0) return;
+      const byIdx = new Map(translated.map((t) => [t.idx, t]));
+      const updatedParsed = state.validatedRows.map((r, idx) => {
+        const hit = byIdx.get(idx);
+        if (!hit) return r;
+        return {
+          ...r,
+          name: hit.nameEs || r.name,
+          categoryRaw: r.categoryRaw ?? hit.categoryHint ?? undefined,
+        };
+      });
+      onValidate(updatedParsed, state.headerMap);
+      toast.success(
+        `Traducidos ${translated.length} productos al español comercial`,
+      );
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "No se pudo traducir el lote",
+      );
+    }
+  };
+
   const handleProceedFromValidation = () => {
     if (!state.parseResult || state.validatedRows.length === 0) return;
 
     setLoading(true);
+    const parsedOverride = Number(exchangeRateInput);
+    const validOverride =
+      Number.isFinite(parsedOverride) && parsedOverride > 0
+        ? parsedOverride
+        : undefined;
 
     createSessionMutation.mutate({
       filename: state.parseResult.filename,
       idempotencyKey: state.idempotencyKey,
+      sourceCurrency: effectiveSourceCurrency,
+      exchangeRateOverride: validOverride,
       rows: state.validatedRows
         .filter((r) => r.status !== "error")
         .map((r) => ({
@@ -573,16 +637,75 @@ export function CatalogImportWizard() {
         )}
 
         {state.step === "validation" && (
-          <ValidationPreview
-            validatedRows={state.validatedRows}
-            validCount={state.validCount}
-            warningCount={state.warningCount}
-            errorCount={state.errorCount}
-            aiSummary={state.parseResult?.aiSummary}
-            onUpdateRowSku={updateValidatedRowSku}
-            onProceed={handleProceedFromValidation}
-            onBack={() => goToStep("header-mapping")}
-          />
+          <div className="space-y-4">
+            <div className="border-border bg-card flex flex-wrap items-center justify-between gap-3 border p-3 text-xs">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="text-muted-foreground font-medium uppercase">
+                  Moneda de costos del archivo:
+                </span>
+                <select
+                  value={effectiveSourceCurrency}
+                  onChange={(e) => {
+                    setSourceCurrencyOverride(
+                      e.target.value as "USD" | "CNY" | "EUR" | "VES",
+                    );
+                    setExchangeRateInput("");
+                  }}
+                  aria-label="Moneda origen del archivo"
+                  className="border-border bg-background text-foreground h-8 border px-2 font-mono text-xs outline-none"
+                >
+                  <option value="USD">USD ($ Dólares)</option>
+                  <option value="CNY">CNY / RMB (¥ Yuanes → USD)</option>
+                  <option value="VES">VES (Bs. Bolívares → USD)</option>
+                  <option value="EUR">EUR (€ Euros → USD)</option>
+                </select>
+                {effectiveSourceCurrency !== "USD" && (
+                  <div className="flex items-center gap-2">
+                    <span className="text-muted-foreground">
+                      Tasa aplicada:
+                    </span>
+                    <input
+                      type="number"
+                      min="0.0001"
+                      step="0.01"
+                      value={
+                        exchangeRateInput ||
+                        String(fxRatesQuery.data?.conversion.displayRate ?? "")
+                      }
+                      onChange={(e) => setExchangeRateInput(e.target.value)}
+                      aria-label="Tasa de conversión a USD"
+                      className="border-border bg-background text-foreground h-8 w-28 border px-2 font-mono text-xs tabular-nums outline-none"
+                    />
+                    <span className="text-muted-foreground">
+                      {fxRatesQuery.data?.conversion.rateLabel ?? ""}
+                    </span>
+                  </div>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleTranslateValidatedRows()}
+                disabled={translateItemsMutation.isPending}
+                className="border-border bg-muted hover:bg-accent text-foreground inline-flex h-8 items-center gap-1.5 border px-3 text-xs font-medium transition-colors disabled:opacity-50"
+              >
+                <Icons.SmartToy className="size-3.5" />
+                {translateItemsMutation.isPending
+                  ? "Traduciendo..."
+                  : "Traducir nombres ZH/EN → ES"}
+              </button>
+            </div>
+
+            <ValidationPreview
+              validatedRows={state.validatedRows}
+              validCount={state.validCount}
+              warningCount={state.warningCount}
+              errorCount={state.errorCount}
+              aiSummary={state.parseResult?.aiSummary}
+              onUpdateRowSku={updateValidatedRowSku}
+              onProceed={handleProceedFromValidation}
+              onBack={() => goToStep("header-mapping")}
+            />
+          </div>
         )}
 
         {state.step === "category-mapping" && (

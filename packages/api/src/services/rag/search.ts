@@ -14,7 +14,7 @@
 
 import type { SQL } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, desc, eq, sql } from "drizzle-orm";
 
 import type {
   RagAccessRole,
@@ -25,6 +25,7 @@ import { ragDocumentChunks, ragDocuments } from "@cendaro/db/schema";
 
 import { generateEmbedding } from "./embeddings";
 import {
+  areRagGuardrailsEnabled,
   evaluateInputGuardrails,
   RagGuardrailViolationError,
   sanitizeDocumentStructuralContent,
@@ -35,6 +36,7 @@ import {
   rehydrateMetadataBatch,
   tokenizeAndVaultContent,
 } from "./pii-vault";
+import { rerankRagCandidates } from "./reranker";
 
 // ──────────────────────────────────────────────
 // Types & Context Interfaces
@@ -502,7 +504,7 @@ export async function prepareSafeRagQueryEmbedding(
       1.0,
     );
   }
-  if (process.env.ENABLE_RAG_GUARDRAILS !== "false") {
+  if (areRagGuardrailsEnabled()) {
     const guardrailDecision = evaluateInputGuardrails(sanitizedQuery);
     if (!guardrailDecision.passed) {
       throw new RagGuardrailViolationError(
@@ -521,6 +523,8 @@ export async function prepareSafeRagQueryEmbedding(
 
   const queryEmbedding = await generateEmbedding(maskedQuery, {
     timeoutMs: options?.timeoutMs,
+    taskType: "RETRIEVAL_QUERY",
+    cacheScope: workspaceId,
   });
 
   return { sanitizedQuery, maskedQuery, queryEmbedding };
@@ -532,7 +536,11 @@ export async function prepareSafeRagQueryEmbedding(
 export async function searchRagChunks(
   ctx: RagSearchContext,
   input: RagSearchInput,
-  options?: { precomputedEmbedding?: number[]; timeoutMs?: number },
+  options?: {
+    precomputedEmbedding?: number[];
+    timeoutMs?: number;
+    rerank?: boolean;
+  },
 ): Promise<RagSearchResponse> {
   const userRole = ctx.workspace.role;
   const isManagement = MANAGEMENT_ROLES.has(userRole);
@@ -550,7 +558,7 @@ export async function searchRagChunks(
         1.0,
       );
     }
-    if (process.env.ENABLE_RAG_GUARDRAILS !== "false") {
+    if (areRagGuardrailsEnabled()) {
       const guardrailDecision = evaluateInputGuardrails(sanitizedQuery);
       if (!guardrailDecision.passed) {
         throw new RagGuardrailViolationError(
@@ -589,8 +597,10 @@ export async function searchRagChunks(
     );
   }
 
-  // 3. Query pgvector chunks with double-lock tenant isolation and SQL RBAC + vendor pushdown
-  const rows = await ctx.db
+  const candidatePoolLimit = Math.min(100, Math.max(input.limit * 3, 25));
+
+  // 3a. Dense Semantic Leg: pgvector chunks with double-lock tenant isolation and SQL RBAC + vendor pushdown
+  const semanticRows = await ctx.db
     .select({
       chunkId: ragDocumentChunks.id,
       documentId: ragDocumentChunks.documentId,
@@ -627,7 +637,121 @@ export async function searchRagChunks(
       ),
     )
     .orderBy(asc(distanceExpr))
-    .limit(Math.min(100, Math.max(input.limit * 3, 20))); // Oversample for similarity threshold filtering
+    .limit(candidatePoolLimit);
+
+  // 3b. Lexical FTS Leg (`search_tsv` GIN + exact code match) fused via RRF k=60 when connected to real Postgres
+  let rows = semanticRows;
+  if (typeof execFn === "function" && input.query.trim().length >= 2) {
+    try {
+      const cleanLexQuery = sanitizeDocumentStructuralContent(
+        input.query,
+      ).trim();
+      const tsQueryExpr = sql`(websearch_to_tsquery('spanish', ${cleanLexQuery}) || plainto_tsquery('simple', ${cleanLexQuery}))`;
+      const searchTsvCol = sql`"rag_document_chunks"."search_tsv"`;
+      const lexRankExpr = sql<number>`ts_rank_cd(COALESCE(${searchTsvCol}, to_tsvector('simple', ${ragDocumentChunks.content})), ${tsQueryExpr})`;
+
+      const lexicalRows = await ctx.db
+        .select({
+          chunkId: ragDocumentChunks.id,
+          documentId: ragDocumentChunks.documentId,
+          chunkIndex: ragDocumentChunks.chunkIndex,
+          chunkType: ragDocumentChunks.chunkType,
+          content: ragDocumentChunks.content,
+          tokenCount: ragDocumentChunks.tokenCount,
+          chunkMetadata: ragDocumentChunks.metadata,
+          documentType: ragDocuments.documentType,
+          documentNumber: ragDocuments.documentNumber,
+          documentTitle: ragDocuments.title,
+          documentMetadata: ragDocuments.metadata,
+          distance: distanceExpr,
+        })
+        .from(ragDocumentChunks)
+        .innerJoin(
+          ragDocuments,
+          and(
+            eq(ragDocumentChunks.documentId, ragDocuments.id),
+            eq(ragDocuments.workspaceId, ctx.workspace.workspaceId),
+          ),
+        )
+        .where(
+          and(
+            eq(ragDocumentChunks.workspaceId, ctx.workspace.workspaceId),
+            input.documentType
+              ? eq(ragDocuments.documentType, input.documentType)
+              : undefined,
+            sql`(${searchTsvCol} @@ ${tsQueryExpr})`,
+            buildRagRoleSqlFilter(userRole),
+            buildRagVendorSqlFilter(userRole, userVendorId, input.vendorId),
+          ),
+        )
+        .orderBy(desc(lexRankExpr))
+        .limit(candidatePoolLimit);
+
+      if (lexicalRows.length > 0) {
+        const RRF_K = 60;
+        const fused = new Map<
+          string,
+          {
+            row: (typeof semanticRows)[number];
+            rrf: number;
+            inLexical: boolean;
+            lexIdx: number;
+          }
+        >();
+
+        semanticRows.forEach((r, idx) => {
+          fused.set(r.chunkId, {
+            row: r,
+            rrf: 1 / (RRF_K + idx + 1),
+            inLexical: false,
+            lexIdx: 999,
+          });
+        });
+
+        lexicalRows.forEach((r, idx) => {
+          const existing = fused.get(r.chunkId);
+          const lexContribution = 1 / (RRF_K + idx + 1);
+          if (existing) {
+            existing.rrf += lexContribution;
+            existing.inLexical = true;
+            existing.lexIdx = idx;
+          } else {
+            // Boost exact FTS hits so exact SKUs / BLs / RIFs pass `minScore` even when dense embedding distance is wider
+            const boostedDist = Math.min(
+              Number(r.distance),
+              Math.max(0.05, 0.22 + idx * 0.015),
+            );
+            fused.set(r.chunkId, {
+              row: { ...r, distance: boostedDist },
+              rrf: lexContribution,
+              inLexical: true,
+              lexIdx: idx,
+            });
+          }
+        });
+
+        rows = [...fused.values()]
+          .sort(
+            (a, b) =>
+              b.rrf - a.rrf || Number(a.row.distance) - Number(b.row.distance),
+          )
+          .map((f) =>
+            f.inLexical
+              ? {
+                  ...f.row,
+                  distance: Math.min(
+                    Number(f.row.distance),
+                    Math.max(0.04, 0.2 + f.lexIdx * 0.015),
+                  ),
+                }
+              : f.row,
+          );
+      }
+    } catch {
+      // Pre-040 schema without `search_tsv`: gracefully use `semanticRows`
+      rows = semanticRows;
+    }
+  }
 
   // 4. Post-query filtering: similarity threshold, RBAC, and vendor scoping
   const authorizedRows: {
@@ -781,9 +905,20 @@ export async function searchRagChunks(
     });
   }
 
+  const finalResults = options?.rerank
+    ? await rerankRagCandidates({
+        query: input.query,
+        candidates: matchingResults,
+        topK: input.limit,
+        workspaceId: ctx.workspace.workspaceId,
+        userId: ctx.user.id,
+        allowLlm: false,
+      })
+    : matchingResults.slice(0, input.limit);
+
   return {
-    results: matchingResults,
-    totalMatches: matchingResults.length,
+    results: finalResults,
+    totalMatches: finalResults.length,
     query: input.query,
   };
 }

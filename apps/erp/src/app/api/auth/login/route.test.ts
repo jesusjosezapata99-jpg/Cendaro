@@ -111,4 +111,48 @@ describe("POST /api/auth/login — service role key (F5)", () => {
       error: "Credenciales incorrectas",
     });
   });
+
+  it("looks up user_profile by email when identifier contains '@' and rejects suspended profiles", async () => {
+    const single = vi.fn(() =>
+      Promise.resolve({
+        data: {
+          email: "gerencia@distribuidora.ve",
+          role: "owner",
+          status: "suspended",
+        },
+        error: null,
+      }),
+    );
+    const eq = vi.fn(() => ({ single }));
+    const select = vi.fn(() => ({ eq }));
+    mocks.createClient.mockReturnValue({ from: vi.fn(() => ({ select })) });
+    mocks.signInWithPassword.mockResolvedValue({
+      data: { user: null },
+      error: { message: "Invalid login credentials" },
+    });
+
+    requestCounter += 1;
+    const body = JSON.stringify({
+      identifier: "Gerencia@Distribuidora.ve",
+      password: "secretPassword123",
+    });
+    const req = new Request("http://localhost/api/auth/login", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "content-length": String(body.length),
+        "x-forwarded-for": `10.5.1.${requestCounter}`,
+      },
+      body,
+    });
+
+    const res = await POST(req);
+
+    expect(eq).toHaveBeenCalledWith("email", "gerencia@distribuidora.ve");
+    expect(mocks.signInWithPassword).toHaveBeenCalledWith({
+      email: "no-reply.devnull@cendaro.internal.invalid",
+      password: "secretPassword123",
+    });
+    expect(res.status).toBe(401);
+  });
 });

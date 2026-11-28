@@ -11,6 +11,7 @@ import { StatusPill } from "@cendaro/ui/status-pill";
 
 import { DataTable } from "~/components/data-table/data-table";
 import { EmptyState } from "~/components/empty-state";
+import { InviteEmployeeLinkDialog } from "~/components/modals/invite-employee-link-dialog";
 import { PageHeader } from "~/components/page-header";
 import { StatCard } from "~/components/stat-card";
 import { useUserParams } from "~/hooks/params/use-user-params";
@@ -58,6 +59,9 @@ export default function UsersPage() {
   const debouncedSearch = useDebounce(search, 300);
   const [roleFilter, setRoleFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
+
+  // Signed invite-link modal state
+  const [inviteOpen, setInviteOpen] = useState(false);
 
   const rawUsers = useMemo(
     () => (users ?? []) as unknown as UserItem[],
@@ -197,13 +201,23 @@ export default function UsersPage() {
               Actualizar
             </Button>
             {canCreate && (
-              <Button
-                onClick={() => void setUserParams({ createUser: true })}
-                className="h-9 text-xs font-medium"
-              >
-                <Icons.PersonAdd className="mr-1.5 size-3.5" />
-                Nuevo Usuario
-              </Button>
+              <>
+                <Button
+                  variant="outline"
+                  onClick={() => setInviteOpen(true)}
+                  className="border-border h-9 text-xs font-medium"
+                >
+                  <Icons.Mail className="mr-1.5 size-3.5" />
+                  Invitar por Enlace
+                </Button>
+                <Button
+                  onClick={() => void setUserParams({ createUser: true })}
+                  className="h-9 text-xs font-medium"
+                >
+                  <Icons.PersonAdd className="mr-1.5 size-3.5" />
+                  Nuevo Usuario
+                </Button>
+              </>
             )}
           </div>
         }
@@ -412,6 +426,11 @@ export default function UsersPage() {
           </div>
         </>
       )}
+      <InviteEmployeeLinkDialog
+        open={inviteOpen}
+        onClose={() => setInviteOpen(false)}
+        isOwner={currentUserRole === "owner"}
+      />
     </div>
   );
 }

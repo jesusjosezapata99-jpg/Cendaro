@@ -36,6 +36,7 @@ import { useTRPC } from "~/trpc/client";
 interface ParsedItem {
   original_name: string;
   name_es: string;
+  initial_ai_name_es?: string;
   quantity: number;
   unit_cost: number | null;
   weight_kg: number | null;
@@ -45,7 +46,10 @@ interface ParsedItem {
   suggested_product_id: string | null;
   suggested_product_name: string | null;
   match_confidence: number;
-  match_type: "exact_sku" | "name_similarity" | "ai_only" | "no_match";
+  match_type:
+    "exact_sku" | "name_similarity" | "ai_only" | "no_match" | "manual";
+  create_product?: boolean;
+  ai_corrected?: boolean;
   image_url: string | null;
   image_description: string | null;
 }
@@ -61,6 +65,13 @@ interface AIStats {
   imagesAnalyzed: number;
 }
 
+interface LearnedProfilePayload {
+  headerFingerprint: string;
+  sampleHeaders: string[];
+  columnMapping: Record<string, number>;
+  transformRules: Record<string, unknown>;
+}
+
 interface AIResponse {
   success: boolean;
   containerId: string;
@@ -71,6 +82,8 @@ interface AIResponse {
   items: ParsedItem[];
   stats: AIStats;
   promptSource: string;
+  detectedCurrency?: "USD" | "CNY" | "EUR" | "VES";
+  learnedProfile?: LearnedProfilePayload | null;
 }
 
 // ── Container Icons ─────────────────────────────────────
@@ -81,7 +94,7 @@ const CONTAINER_ICONS: Record<string, IconName> = {
   closed: "CheckCircle",
 };
 
-const ACCEPTED_FORMATS = ".xlsx,.xls,.csv,.pdf";
+const ACCEPTED_FORMATS = ".xlsx,.xls,.csv,.pdf,.jpg,.jpeg,.png,.webp";
 
 function reconcileMultiDocumentItems(batches: ParsedItem[][]): {
   items: ParsedItem[];
@@ -158,6 +171,12 @@ export default function ContainerDetailPage() {
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [zoomImage, setZoomImage] = useState<string | null>(null);
   const [selectedWarehouseId, setSelectedWarehouseId] = useState<string>("");
+  const [detectedCurrency, setDetectedCurrency] = useState<
+    "USD" | "CNY" | "EUR" | "VES"
+  >("USD");
+  const [pendingProfiles, setPendingProfiles] = useState<
+    { fileName: string; profile: LearnedProfilePayload }[]
+  >([]);
 
   // ── Data Fetching ────────────────────────────────────
   const {
@@ -186,6 +205,12 @@ export default function ContainerDetailPage() {
     }),
   );
 
+  const saveCorrectionMutation = useMutation(
+    trpc.container.saveCorrection.mutationOptions(),
+  );
+  const saveTemplateMutation = useMutation(
+    trpc.aiImport.saveTemplateProfile.mutationOptions(),
+  );
   const confirmMutation = useMutation(
     trpc.container.confirmWithMatching.mutationOptions({
       onSuccess: () => {
@@ -265,11 +290,11 @@ export default function ContainerDetailPage() {
           }
 
           const isTabular = /\.(xlsx|xls|csv)$/i.test(file.name);
-          const isPdf = /\.pdf$/i.test(file.name);
+          const isPdfOrImage = /\.(pdf|jpg|jpeg|png|webp)$/i.test(file.name);
 
-          if (!isTabular && !isPdf) {
+          if (!isTabular && !isPdfOrImage) {
             throw new Error(
-              `${file.name}: Formato no soportado. Use Excel (.xlsx/.xls), CSV (.csv) o PDF`,
+              `${file.name}: Formato no soportado. Use Excel (.xlsx/.xls), CSV (.csv), PDF o Imagen (.jpg/.png/.webp)`,
             );
           }
 
@@ -277,52 +302,27 @@ export default function ContainerDetailPage() {
 
           if (isTabular) {
             setAiProgress(
-              `${fileLabel}Leyendo hojas tabulares en el navegador...`,
+              `${fileLabel}Leyendo hojas tabulares y celdas combinadas...`,
             );
-            const { parseAndChunkExcel } =
+            const { parseAndChunkExcelBySheet } =
               await import("~/lib/parse-file-browser");
-            const { chunks: byteChunks, totalRows } =
-              await parseAndChunkExcel(file);
+            const { sheetChunks, totalRows, totalChunks } =
+              await parseAndChunkExcelBySheet(file, 3500);
 
-            if (totalRows === 0) {
+            if (totalRows === 0 || sheetChunks.length === 0) {
               throw new Error(
                 `${file.name}: El archivo está vacío o no contiene datos válidos`,
               );
             }
 
-            // Guarantee each chunk stays <= 4,000 rows (< 5,000 route cap) and preserves sheet header row
-            const headerContextRow = byteChunks[0]?.[0];
-            const chunks: string[][][] = [];
-            const MAX_ROWS_PER_REQUEST = 4000;
-            for (let bIdx = 0; bIdx < byteChunks.length; bIdx++) {
-              const rawChunk = byteChunks[bIdx] ?? [];
-              for (
-                let rStart = 0;
-                rStart < rawChunk.length;
-                rStart += MAX_ROWS_PER_REQUEST
-              ) {
-                const subSlice = rawChunk.slice(
-                  rStart,
-                  rStart + MAX_ROWS_PER_REQUEST,
-                );
-                if (subSlice.length === 0) continue;
-                const needsHeaderPrefix =
-                  (bIdx > 0 || rStart > 0) && headerContextRow !== undefined;
-                chunks.push(
-                  needsHeaderPrefix
-                    ? [headerContextRow, ...subSlice]
-                    : subSlice,
-                );
-              }
-            }
-            const totalChunks = chunks.length;
-
             totalRowsProcessed += totalRows;
             const fileItems: ParsedItem[] = [];
 
-            for (let i = 0; i < chunks.length; i++) {
+            for (let i = 0; i < sheetChunks.length; i++) {
+              const sheetSlice = sheetChunks[i];
+              if (!sheetSlice) continue;
               setAiProgress(
-                `${fileLabel}Procesando lote ${i + 1} de ${totalChunks} con IA (${fileItems.length} ítems)...`,
+                `${fileLabel}Procesando hoja "${sheetSlice.sheetName}" (${i + 1}/${totalChunks}, ${fileItems.length} ítems)...`,
               );
 
               const maxRetries = 3;
@@ -338,7 +338,7 @@ export default function ContainerDetailPage() {
                       ...(workspaceId ? { "x-workspace-id": workspaceId } : {}),
                     },
                     body: JSON.stringify({
-                      rows: chunks[i],
+                      rows: sheetSlice.rows,
                       containerId: id,
                       chunkIndex: i,
                       totalChunks,
@@ -372,10 +372,35 @@ export default function ContainerDetailPage() {
                   }
 
                   const data = (await response.json()) as AIResponse;
-                  fileItems.push(...data.items);
+                  fileItems.push(
+                    ...data.items.map((it) => ({
+                      ...it,
+                      initial_ai_name_es: it.name_es,
+                      create_product:
+                        it.match_type === "no_match" ||
+                        it.match_type === "ai_only",
+                    })),
+                  );
                   totalImagesExtracted += data.stats.imagesExtracted;
                   totalImagesAnalyzed += data.stats.imagesAnalyzed;
                   if (data.promptSource) lastPromptSource = data.promptSource;
+                  if (
+                    data.detectedCurrency &&
+                    data.detectedCurrency !== "USD"
+                  ) {
+                    setDetectedCurrency(data.detectedCurrency);
+                  }
+                  if (data.learnedProfile) {
+                    const lp = data.learnedProfile;
+                    setPendingProfiles((prev) =>
+                      prev.some(
+                        (p) =>
+                          p.profile.headerFingerprint === lp.headerFingerprint,
+                      )
+                        ? prev
+                        : [...prev, { fileName: file.name, profile: lp }],
+                    );
+                  }
                   chunkSuccess = true;
                   break;
                 } catch {
@@ -396,13 +421,15 @@ export default function ContainerDetailPage() {
 
             perFileBatches.push(fileItems);
           } else {
-            if (file.size > 4 * 1024 * 1024) {
+            if (file.size > 10 * 1024 * 1024) {
               throw new Error(
-                `${file.name}: PDF demasiado grande (${(file.size / 1024 / 1024).toFixed(1)}MB). Máximo para PDF: 4MB.`,
+                `${file.name}: Archivo demasiado grande (${(file.size / 1024 / 1024).toFixed(1)}MB). Máximo directo: 10MB (o súbelo desde /documents hasta 50MB).`,
               );
             }
 
-            setAiProgress(`${fileLabel}Extrayendo ítems de ${file.name}...`);
+            setAiProgress(
+              `${fileLabel}Extrayendo ítems multimodales de ${file.name}...`,
+            );
             const formData = new FormData();
             formData.append("file", file);
             formData.append("containerId", id);
@@ -436,7 +463,17 @@ export default function ContainerDetailPage() {
             totalImagesExtracted += data.stats.imagesExtracted;
             totalImagesAnalyzed += data.stats.imagesAnalyzed;
             if (data.promptSource) lastPromptSource = data.promptSource;
-            perFileBatches.push(data.items);
+            if (data.detectedCurrency && data.detectedCurrency !== "USD") {
+              setDetectedCurrency(data.detectedCurrency);
+            }
+            perFileBatches.push(
+              data.items.map((it) => ({
+                ...it,
+                initial_ai_name_es: it.name_es,
+                create_product:
+                  it.match_type === "no_match" || it.match_type === "ai_only",
+              })),
+            );
           }
         }
 
@@ -512,43 +549,89 @@ export default function ContainerDetailPage() {
     [handleFiles],
   );
 
-  // ── Confirm Import ───────────────────────────────────
+  // ── Confirm Import (Persists HITL edits, few-shot corrections, & template fingerprints) ──
   const handleConfirm = useCallback(() => {
+    // Persist up to 8 human translation/category corrections into few-shot memory
+    const correctedRows = parsedItems
+      .filter(
+        (it) =>
+          it.ai_corrected &&
+          it.original_name &&
+          it.name_es &&
+          it.name_es !== it.initial_ai_name_es,
+      )
+      .slice(0, 8);
+    for (const row of correctedRows) {
+      saveCorrectionMutation.mutate({
+        original: row.original_name,
+        wrong: row.initial_ai_name_es,
+        correct: row.name_es,
+        category: row.category_hint ?? undefined,
+      });
+    }
+
+    // Persist novel spreadsheet header fingerprints for 0-ms future uploads
+    for (const entry of pendingProfiles) {
+      saveTemplateMutation.mutate({
+        targetDomain: "packing_list",
+        profileName: entry.fileName.replace(/\.[^.]+$/, "").slice(0, 100),
+        headerFingerprint: entry.profile.headerFingerprint,
+        sampleHeaders: entry.profile.sampleHeaders,
+        columnMapping: entry.profile.columnMapping,
+        transformRules: entry.profile.transformRules,
+      });
+    }
+
     confirmMutation.mutate({
       containerId: id,
+      sourceCurrency: "USD", // Already converted to USD during extraction
       items: parsedItems.map((item) => ({
         originalName: item.original_name,
         translatedName: item.name_es,
-        quantity: item.quantity,
+        quantity: Math.max(1, Math.trunc(item.quantity || 1)),
         unitCost: item.unit_cost,
         weightKg: item.weight_kg,
-        skuHint: item.sku_hint,
-        categoryHint: item.category_hint,
-        confidence: item.confidence,
+        skuHint: item.sku_hint?.trim() ? item.sku_hint.trim() : null,
+        categoryHint: item.category_hint?.trim()
+          ? item.category_hint.trim()
+          : null,
+        confidence:
+          item.confidence <= 1
+            ? Math.round(item.confidence * 100)
+            : Math.round(item.confidence),
         suggestedProductId: item.suggested_product_id,
-        matchType:
-          item.match_type === "ai_only"
-            ? ("ai_only" as const)
-            : item.match_type,
-        createProduct: false,
-        aiCorrected: false,
+        matchType: item.match_type,
+        createProduct: Boolean(
+          item.create_product && !item.suggested_product_id,
+        ),
+        aiCorrected: Boolean(item.ai_corrected),
         imageUrl: item.image_url ?? undefined,
         imageDescription: item.image_description ?? undefined,
       })),
     });
-  }, [confirmMutation, id, parsedItems]);
+  }, [
+    confirmMutation,
+    id,
+    parsedItems,
+    pendingProfiles,
+    saveCorrectionMutation,
+    saveTemplateMutation,
+  ]);
 
-  // ── Edit Translation ─────────────────────────────────
-  const updateTranslation = useCallback((index: number, value: string) => {
-    setParsedItems((prev) => {
-      const next = [...prev];
-      const item = next[index];
-      if (item) {
-        next[index] = { ...item, name_es: value };
-      }
-      return next;
-    });
-  }, []);
+  // ── Inline HITL Field Updaters ───────────────────────
+  const updateItemField = useCallback(
+    (index: number, patch: Partial<ParsedItem>) => {
+      setParsedItems((prev) => {
+        const next = [...prev];
+        const item = next[index];
+        if (item) {
+          next[index] = { ...item, ...patch, ai_corrected: true };
+        }
+        return next;
+      });
+    },
+    [],
+  );
 
   const dualFob = useMemo(() => {
     if (!container) return { usd: "—", bs: "—" };
@@ -943,6 +1026,20 @@ export default function ContainerDetailPage() {
                 </Button>
               </div>
 
+              {detectedCurrency !== "USD" && (
+                <div className="border-border bg-muted/40 flex items-center justify-between gap-3 border p-3 text-xs">
+                  <div className="flex items-center gap-2">
+                    <Icons.AttachMoney className="text-primary size-4" />
+                    <span className="text-foreground font-medium">
+                      Moneda original detectada: {detectedCurrency} — Los costos
+                      unitarios fueron convertidos automáticamente a USD con la
+                      tasa activa del workspace. Puedes ajustar cualquier costo
+                      directamente en la tabla.
+                    </span>
+                  </div>
+                </div>
+              )}
+
               {/* Table */}
               <div className="border-border bg-card overflow-hidden border">
                 <div className="max-h-120 overflow-y-auto">
@@ -955,22 +1052,28 @@ export default function ContainerDetailPage() {
                           Certeza
                         </TableHead>
                         <TableHead>Nombre Original</TableHead>
-                        <TableHead>Traducción Comercial</TableHead>
-                        <TableHead className="text-right">Cantidad</TableHead>
-                        <TableHead className="text-right">
-                          Costo Unit.
+                        <TableHead>Traducción Comercial (Editable)</TableHead>
+                        <TableHead className="w-24 text-right">
+                          Cantidad
                         </TableHead>
-                        <TableHead>SKU</TableHead>
-                        <TableHead>Categoría</TableHead>
-                        <TableHead>Afinidad</TableHead>
+                        <TableHead className="w-28 text-right">
+                          Costo USD
+                        </TableHead>
+                        <TableHead className="w-32">SKU</TableHead>
+                        <TableHead className="w-36">Categoría</TableHead>
+                        <TableHead>Afinidad / Catálogo</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
                       {parsedItems.map((item, i) => {
+                        const confPct =
+                          item.confidence <= 1
+                            ? Math.round(item.confidence * 100)
+                            : Math.round(item.confidence);
                         const confidenceTone: StatusTone =
-                          item.confidence >= 0.8 || item.confidence >= 80
+                          confPct >= 80
                             ? "success"
-                            : item.confidence >= 0.5 || item.confidence >= 50
+                            : confPct >= 50
                               ? "warning"
                               : "destructive";
 
@@ -1007,7 +1110,7 @@ export default function ContainerDetailPage() {
                             </TableCell>
                             <TableCell className="text-center">
                               <StatusPill tone={confidenceTone}>
-                                {`${Math.round(item.confidence > 1 ? item.confidence : item.confidence * 100)}%`}
+                                {`${confPct}%`}
                               </StatusPill>
                             </TableCell>
                             <TableCell
@@ -1022,7 +1125,9 @@ export default function ContainerDetailPage() {
                                   type="text"
                                   value={item.name_es}
                                   onChange={(e) =>
-                                    updateTranslation(i, e.target.value)
+                                    updateItemField(i, {
+                                      name_es: e.target.value,
+                                    })
                                   }
                                   onBlur={() => setEditingIndex(null)}
                                   onKeyDown={(e) => {
@@ -1043,41 +1148,107 @@ export default function ContainerDetailPage() {
                                 </button>
                               )}
                             </TableCell>
-                            <TableCell className="text-foreground text-right font-mono text-xs font-medium tabular-nums">
-                              {item.quantity}
+                            <TableCell className="text-right">
+                              <input
+                                type="number"
+                                min={1}
+                                step={1}
+                                value={item.quantity}
+                                onChange={(e) =>
+                                  updateItemField(i, {
+                                    quantity: Math.max(
+                                      1,
+                                      Number.parseInt(
+                                        e.target.value || "1",
+                                        10,
+                                      ) || 1,
+                                    ),
+                                  })
+                                }
+                                aria-label={`Cantidad ítem ${i + 1}`}
+                                className="border-border bg-background text-foreground w-20 border px-1.5 py-1 text-right font-mono text-xs font-medium tabular-nums outline-none"
+                              />
                             </TableCell>
-                            <TableCell className="text-foreground text-right font-mono text-xs font-medium tabular-nums">
-                              {item.unit_cost != null
-                                ? `$${item.unit_cost.toFixed(2)}`
-                                : "—"}
+                            <TableCell className="text-right">
+                              <input
+                                type="number"
+                                min={0}
+                                step="0.01"
+                                value={item.unit_cost ?? ""}
+                                placeholder="0.00"
+                                onChange={(e) => {
+                                  const raw = e.target.value;
+                                  updateItemField(i, {
+                                    unit_cost:
+                                      raw === ""
+                                        ? null
+                                        : roundMoney2(
+                                            Math.max(0, Number(raw) || 0),
+                                          ),
+                                  });
+                                }}
+                                aria-label={`Costo USD ítem ${i + 1}`}
+                                className="border-border bg-background text-foreground w-24 border px-1.5 py-1 text-right font-mono text-xs font-medium tabular-nums outline-none"
+                              />
                             </TableCell>
                             <TableCell className="font-mono text-xs">
-                              {item.sku_hint ? (
-                                <span className="bg-muted text-foreground border-border border px-1.5 py-0.5 font-medium">
-                                  {item.sku_hint}
-                                </span>
-                              ) : (
-                                <span className="text-muted-foreground">—</span>
-                              )}
+                              <input
+                                type="text"
+                                value={item.sku_hint ?? ""}
+                                placeholder="S/SKU"
+                                onChange={(e) =>
+                                  updateItemField(i, {
+                                    sku_hint: e.target.value || null,
+                                  })
+                                }
+                                aria-label={`SKU ítem ${i + 1}`}
+                                className="border-border bg-background text-foreground w-28 border px-1.5 py-1 font-mono text-xs outline-none"
+                              />
                             </TableCell>
                             <TableCell className="text-muted-foreground text-xs">
-                              {item.category_hint ?? "—"}
+                              <input
+                                type="text"
+                                value={item.category_hint ?? ""}
+                                placeholder="Categoría"
+                                onChange={(e) =>
+                                  updateItemField(i, {
+                                    category_hint: e.target.value || null,
+                                  })
+                                }
+                                aria-label={`Categoría ítem ${i + 1}`}
+                                className="border-border bg-background text-foreground w-32 border px-1.5 py-1 text-xs outline-none"
+                              />
                             </TableCell>
                             <TableCell>
-                              {item.match_type === "exact_sku" && (
-                                <StatusPill tone="success">
-                                  SKU Exacto
-                                </StatusPill>
-                              )}
-                              {item.match_type === "name_similarity" && (
-                                <StatusPill tone="info">
-                                  {`~${item.match_confidence}%`}
-                                </StatusPill>
-                              )}
-                              {(item.match_type === "no_match" ||
-                                item.match_type === "ai_only") && (
-                                <StatusPill tone="neutral">Nuevo</StatusPill>
-                              )}
+                              <div className="flex flex-col gap-1">
+                                {item.match_type === "exact_sku" && (
+                                  <StatusPill tone="success">
+                                    SKU Exacto
+                                  </StatusPill>
+                                )}
+                                {item.match_type === "name_similarity" && (
+                                  <StatusPill tone="info">
+                                    {`~${item.match_confidence}%`}
+                                  </StatusPill>
+                                )}
+                                {(item.match_type === "no_match" ||
+                                  item.match_type === "ai_only" ||
+                                  item.match_type === "manual") && (
+                                  <label className="text-muted-foreground flex cursor-pointer items-center gap-1.5 text-[11px]">
+                                    <input
+                                      type="checkbox"
+                                      checked={Boolean(item.create_product)}
+                                      onChange={(e) =>
+                                        updateItemField(i, {
+                                          create_product: e.target.checked,
+                                        })
+                                      }
+                                      className="accent-primary size-3.5"
+                                    />
+                                    <span>Crear en catálogo</span>
+                                  </label>
+                                )}
+                              </div>
                             </TableCell>
                           </TableRow>
                         );
@@ -1246,6 +1417,9 @@ export default function ContainerDetailPage() {
         </section>
       )}
 
+      {/* Shipment & Customs RAG Documents */}
+      <ContainerShipmentDocuments containerId={id} />
+
       {/* Container Details Section */}
       <section className="border-border bg-card border p-6">
         <h2 className="text-muted-foreground text-xs font-medium tracking-widest uppercase">
@@ -1291,5 +1465,71 @@ export default function ContainerDetailPage() {
         </div>
       </section>
     </div>
+  );
+}
+
+function ContainerShipmentDocuments({ containerId }: { containerId: string }) {
+  const trpc = useTRPC();
+  const { data: docs = [] } = useQuery(
+    trpc.rag.listDocuments.queryOptions({
+      containerId,
+      limit: 20,
+    }),
+  );
+
+  return (
+    <section className="border-border bg-card border p-6">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h2 className="text-muted-foreground text-xs font-medium tracking-widest uppercase">
+            Expediente Documental IA (B/L, DUA/DVA, Facturas y Packing Lists)
+          </h2>
+          <p className="text-muted-foreground mt-0.5 text-xs">
+            Documentos indexados en el motor híbrido vinculados a este embarque
+          </p>
+        </div>
+        <Link
+          href="/documents"
+          className="border-border bg-background text-foreground hover:bg-accent inline-flex h-8 items-center gap-1.5 border px-3 text-xs font-medium transition-colors"
+        >
+          <Icons.Description className="size-3.5" />
+          Abrir Centro de Documentos IA
+        </Link>
+      </div>
+
+      {docs.length === 0 ? (
+        <p className="text-muted-foreground mt-3 text-xs">
+          Aún no hay documentos indexados asociados a este contenedor. Al
+          confirmar un Packing List o subir un B/L / DUA en Documentos IA se
+          vincularán aquí automáticamente.
+        </p>
+      ) : (
+        <div className="mt-4 grid gap-2.5 sm:grid-cols-2">
+          {docs.map((doc) => {
+            const st = getStatus("ragDocument", doc.status);
+            return (
+              <Link
+                key={doc.id}
+                href={`/documents?doc=${doc.id}`}
+                className="border-border bg-background hover:bg-accent/40 flex items-center justify-between gap-3 border p-3 transition-colors"
+              >
+                <div className="min-w-0">
+                  <p className="text-foreground truncate text-xs font-medium">
+                    {doc.title}
+                  </p>
+                  <p className="text-muted-foreground font-mono text-[11px]">
+                    {doc.documentType}
+                    {doc.documentNumber
+                      ? ` · #${doc.documentNumber}`
+                      : ""} · {doc.chunkCount} fragmentos
+                  </p>
+                </div>
+                <StatusPill tone={st.tone}>{st.label}</StatusPill>
+              </Link>
+            );
+          })}
+        </div>
+      )}
+    </section>
   );
 }

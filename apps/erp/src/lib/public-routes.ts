@@ -8,6 +8,9 @@ export const PUBLIC_ROUTES_EXACT: readonly string[] = [
   "/opengraph-image",
   // Public marketing site (PLAN-2026-09-LANDING-REDESIGN F1 & PLAN-2026-10-MAESTRO-SEO-GEO-AI-MARKETING).
   "/funciones",
+  "/contacto",
+  "/privacidad",
+  "/terminos",
   "/sitemap.xml",
   "/feed.xml",
   "/robots.txt",
@@ -23,7 +26,11 @@ export const PUBLIC_ROUTES_EXACT: readonly string[] = [
  */
 export const PUBLIC_ROUTES_PREFIX: readonly string[] = [
   "/login",
+  "/register",
+  "/forgot-password",
+  "/reset-password",
   "/api/auth",
+  "/api/public",
   "/monitoring",
   // Feature pages. The trailing slash keeps "/funcionesx" out: the proxy
   // matches prefixes with startsWith. "/funciones" itself is in EXACT.

@@ -2,16 +2,64 @@
 
 import type { KeyboardEvent } from "react";
 import { useRef, useState } from "react";
+import Link from "next/link";
 
 import { cn } from "@cendaro/ui";
+import { buttonVariants } from "@cendaro/ui/button";
 import { Icons } from "@cendaro/ui/icons";
 
 import type { Plan } from "../content";
-import { CtaButtons } from "../primitives/cta-buttons";
 import { Reveal } from "../primitives/reveal";
 
 interface PlansClientProps {
   plans: readonly Plan[];
+}
+
+function PlanCardActions({ plan }: { plan: Plan }) {
+  if (plan.id === "starter") {
+    return (
+      <div className="mt-6 flex flex-col gap-2.5">
+        <Link
+          href="/register?plan=starter"
+          className={cn(
+            buttonVariants({ variant: "outline", size: "lg" }),
+            "h-11 w-full text-sm font-medium",
+          )}
+        >
+          Crear cuenta Starter
+        </Link>
+        <Link
+          href="/contacto?plan=starter"
+          className="text-muted-foreground hover:text-foreground py-1 text-center text-xs underline underline-offset-4"
+        >
+          ¿Tienes dudas? Consultar con ventas
+        </Link>
+      </div>
+    );
+  }
+
+  const isPro = plan.id === "pro";
+  return (
+    <div className="mt-6 flex flex-col gap-2.5">
+      <Link
+        href={`/contacto?plan=${plan.id}`}
+        className={cn(
+          buttonVariants({
+            variant: isPro ? "default" : "outline",
+            size: "lg",
+          }),
+          "h-11 w-full text-sm font-medium",
+        )}
+      >
+        {isPro ? "Solicitar plan Pro" : "Contactar ventas"}
+      </Link>
+      <span className="text-muted-foreground text-center text-xs">
+        {isPro
+          ? "Incluye diagnóstico gratis y carga de tu Excel"
+          : "Configuración multi-almacén y capacitación dedicada"}
+      </span>
+    </div>
+  );
 }
 
 export function PlansClient({ plans }: PlansClientProps) {
@@ -75,12 +123,7 @@ export function PlansClient({ plans }: PlansClientProps) {
               <span className="text-muted-foreground">Puesta en marcha: </span>
               {plan.onboarding}
             </p>
-            <CtaButtons
-              context={`Plan ${plan.name}`}
-              showLogin={false}
-              block
-              className="mt-6"
-            />
+            <PlanCardActions plan={plan} />
           </Reveal>
         ))}
       </ul>
@@ -156,12 +199,7 @@ export function PlansClient({ plans }: PlansClientProps) {
               <span className="text-muted-foreground">Puesta en marcha: </span>
               {plan.onboarding}
             </p>
-            <CtaButtons
-              context={`Plan ${plan.name}`}
-              showLogin={false}
-              block
-              className="mt-6"
-            />
+            <PlanCardActions plan={plan} />
           </div>
         ))}
       </div>

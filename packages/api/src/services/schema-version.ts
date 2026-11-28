@@ -10,7 +10,7 @@ import type { getDb } from "@cendaro/db/client";
 import { logger } from "../logger";
 
 /** Name of the newest migration in packages/db/migrations; a test keeps it current. */
-export const EXPECTED_MIGRATION = "product_semantic_embeddings";
+export const EXPECTED_MIGRATION = "authz_documents_and_campaigns_sync";
 
 export interface SchemaVersionStatus {
   expected: string;

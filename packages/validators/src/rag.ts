@@ -15,6 +15,15 @@ export const RAG_DOCUMENT_TYPES = [
   "commercial_invoice",
   "fiscal_invoice",
   "delivery_note",
+  "inventory_sheet",
+  "catalog_sheet",
+  "bill_of_lading",
+  "customs_declaration",
+  "purchase_invoice",
+  "payment_proof",
+  "contract",
+  "price_list",
+  "general_document",
 ] as const;
 
 export type RagDocumentType = (typeof RAG_DOCUMENT_TYPES)[number];
@@ -39,6 +48,8 @@ export const RAG_CHUNK_TYPES = [
   "row_group",
   "customs_logistics",
   "payment_terms",
+  "clause_section",
+  "table_segment",
 ] as const;
 
 export type RagChunkType = (typeof RAG_CHUNK_TYPES)[number];
@@ -157,6 +168,11 @@ export const documentMetadataSchema = z
     documentNumbers: documentNumbersSchema.optional(),
     totals: documentTotalsSchema.optional(),
     // Direct convenience properties for fast access:
+    containerId: z.string().uuid().optional(),
+    warehouseId: z.string().uuid().optional(),
+    supplierId: z.string().uuid().optional(),
+    sourceModule: z.string().max(64).optional(),
+    sourceEntityId: z.string().uuid().optional(),
     controlNumber: z.string().optional(),
     invoiceNumber: z.string().optional(),
     containerNumber: z.string().optional(),
@@ -222,21 +238,49 @@ export function isOwnedStorageUrl(
     return false;
   }
 
-  // Strictly classify as canonical double-slash http(s):// OR leading-slash relative path
-  // (rejects single-slash `http:/evil...` and scheme-prefixed `http:evil...` differentials)
-  const isAbsolute = /^https?:\/\//i.test(trimmed);
-  const isRelativePath = trimmed.startsWith("/") && !trimmed.startsWith("//");
-  if (!isAbsolute && !isRelativePath) {
-    return false;
-  }
-
-  // If workspaceId is provided, validate UUID format
+  // If workspaceId is provided, validate UUID format upfront
   if (
     workspaceId &&
     !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
       workspaceId,
     )
   ) {
+    return false;
+  }
+
+  // Canonical private storage URI: storage://workspace-documents/<workspaceId>/<objectPath>
+  if (/^storage:\/\/workspace-documents\//i.test(trimmed)) {
+    const rest = trimmed.slice("storage://workspace-documents/".length);
+    const slashIdx = rest.indexOf("/");
+    if (slashIdx <= 0 || slashIdx === rest.length - 1) {
+      return false;
+    }
+    const pathWorkspaceId = rest.slice(0, slashIdx);
+    const objectRelPath = rest.slice(slashIdx + 1);
+    if (
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        pathWorkspaceId,
+      )
+    ) {
+      return false;
+    }
+    if (
+      workspaceId &&
+      pathWorkspaceId.toLowerCase() !== workspaceId.toLowerCase()
+    ) {
+      return false;
+    }
+    if (objectRelPath.startsWith("/") || objectRelPath.includes("//")) {
+      return false;
+    }
+    return true;
+  }
+
+  // Strictly classify as canonical double-slash http(s):// OR leading-slash relative path
+  // (rejects single-slash `http:/evil...` and scheme-prefixed `http:evil...` differentials)
+  const isAbsolute = /^https?:\/\//i.test(trimmed);
+  const isRelativePath = trimmed.startsWith("/") && !trimmed.startsWith("//");
+  if (!isAbsolute && !isRelativePath) {
     return false;
   }
 
@@ -410,11 +454,156 @@ export const ragIngestInputSchema = z.object({
     })
     .optional(),
   fileName: z.string().max(256).optional(),
+  fileSha256: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/i, "SHA-256 inválido")
+    .optional(),
+  mimeType: z.string().max(128).optional(),
+  fileSizeBytes: z.number().int().nonnegative().optional(),
+  pageCount: z.number().int().positive().optional(),
+  sourceModule: z.string().max(64).optional(),
+  sourceEntityId: z.string().uuid().optional(),
   metadata: documentMetadataSchema.optional().default({}),
   chunks: z
     .array(ragChunkInputSchema)
     .min(1, "El documento debe contener al menos un fragmento (chunk)")
     .max(500, "El documento no puede superar 500 fragmentos"),
+  items: z
+    .array(
+      z.object({
+        lineNumber: z.number().int().min(1),
+        pageNumber: z.number().int().min(1).nullable().optional(),
+        sku: z.string().max(64).nullable().optional(),
+        barcode: z.string().max(128).nullable().optional(),
+        description: z.string().min(1).max(512),
+        descriptionEs: z.string().max(512).nullable().optional(),
+        quantity: z.number().nonnegative().default(0),
+        uom: z.string().max(32).nullable().optional(),
+        bultos: z.number().int().nonnegative().nullable().optional(),
+        unidPerCaja: z.number().positive().nullable().optional(),
+        unitPriceOriginal: z.number().nonnegative().nullable().optional(),
+        currency: z.string().max(8).default("USD"),
+        exchangeRateToUsd: z.number().positive().default(1),
+        unitPriceUsd: z.number().nonnegative().nullable().optional(),
+        lineTotalUsd: z.number().nonnegative().nullable().optional(),
+        weightKg: z.number().nonnegative().nullable().optional(),
+        volumeCbm: z.number().nonnegative().nullable().optional(),
+        hsCode: z.string().max(32).nullable().optional(),
+        confidence: z.number().min(0).max(1).default(0.85),
+        mathVerified: z.boolean().default(true),
+      }),
+    )
+    .max(5000)
+    .optional(),
 });
 
 export type RagIngestInput = z.infer<typeof ragIngestInputSchema>;
+export type RagDocumentItemInput = NonNullable<RagIngestInput["items"]>[number];
+
+/** Grounded Document Q&A input schema (`rag.askDocuments`) */
+export const ragAskDocumentsInputSchema = z
+  .object({
+    query: z
+      .string()
+      .trim()
+      .min(2, "La pregunta debe tener al menos 2 caracteres")
+      .max(1000, "La pregunta no puede superar 1000 caracteres"),
+    documentType: ragDocumentTypeSchema.optional(),
+    documentId: z.string().uuid().optional(),
+    sourceEntityId: z.string().uuid().optional(),
+    topK: z.number().int().min(1).max(20).default(8),
+  })
+  .strict();
+
+export type RagAskDocumentsInput = z.infer<typeof ragAskDocumentsInputSchema>;
+
+export const ragDocumentCitationSchema = z.object({
+  documentId: z.string().uuid(),
+  chunkId: z.string().uuid().optional(),
+  title: z.string(),
+  documentType: ragDocumentTypeSchema,
+  documentNumber: z.string().nullable(),
+  pageNumber: z.number().int().nullable(),
+  similarity: z.number().min(0).max(1),
+  snippet: z.string(),
+  href: z.string().nullable(),
+});
+
+export type RagDocumentCitation = z.infer<typeof ragDocumentCitationSchema>;
+
+export const ALLOWED_DOCUMENT_UPLOAD_MIME_TYPES = [
+  "application/pdf",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  "application/vnd.ms-excel",
+  "text/csv",
+  "application/csv",
+  "text/plain",
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+] as const;
+
+export type AllowedDocumentUploadMimeType =
+  (typeof ALLOWED_DOCUMENT_UPLOAD_MIME_TYPES)[number];
+
+export const ragCreateUploadUrlInputSchema = z
+  .object({
+    fileName: z.string().trim().min(1).max(255),
+    mimeType: z.enum(ALLOWED_DOCUMENT_UPLOAD_MIME_TYPES),
+    fileSizeBytes: z
+      .number()
+      .int()
+      .positive()
+      .max(50 * 1024 * 1024, "El archivo no puede superar 50 MB"),
+  })
+  .strict();
+
+export const ragEnqueueIngestionJobInputSchema = z
+  .object({
+    storagePath: z.string().trim().min(5).max(1024),
+    fileName: z.string().trim().min(1).max(255),
+    mimeType: z.enum(ALLOWED_DOCUMENT_UPLOAD_MIME_TYPES),
+    fileSizeBytes: z
+      .number()
+      .int()
+      .positive()
+      .max(50 * 1024 * 1024),
+    fileSha256: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/i)
+      .optional(),
+    documentType: ragDocumentTypeSchema.default("general_document"),
+    title: z.string().trim().min(1).max(256).optional(),
+    documentNumber: z.string().trim().max(64).optional(),
+    sourceModule: z
+      .enum([
+        "documents_hub",
+        "containers",
+        "inventory_import",
+        "catalog_import",
+        "sales",
+      ])
+      .default("documents_hub"),
+    sourceEntityId: z.string().uuid().optional(),
+    supplierId: z.string().uuid().optional(),
+    containerId: z.string().uuid().optional(),
+    warehouseId: z.string().uuid().optional(),
+    currencyOverride: z.enum(["USD", "CNY", "RMB", "VES", "EUR"]).optional(),
+    exchangeRateOverride: z.number().positive().max(1_000_000).optional(),
+    inlineText: z.string().max(400_000).optional(),
+    inlineBase64: z.string().max(15_000_000).optional(),
+    extractedSheets: z
+      .array(
+        z.object({
+          sheetName: z.string().max(128),
+          rows: z.array(z.array(z.string().max(1000)).max(80)).max(10_000),
+        }),
+      )
+      .max(20)
+      .optional(),
+  })
+  .strict();
+
+export type RagEnqueueIngestionJobInput = z.infer<
+  typeof ragEnqueueIngestionJobInputSchema
+>;

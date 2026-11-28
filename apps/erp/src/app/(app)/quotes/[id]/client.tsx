@@ -136,6 +136,12 @@ export default function QuoteDetailClient() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" asChild className="min-h-11">
+            <Link href={`/print/quote/${quote.id}`}>
+              <Icons.ReceiptLong className="size-4.5" />
+              Imprimir / PDF
+            </Link>
+          </Button>
           {quote.status === "converted" && quote.convertedOrderId && (
             <Button variant="outline" asChild className="min-h-11">
               <Link href={`/orders/${quote.convertedOrderId}`}>

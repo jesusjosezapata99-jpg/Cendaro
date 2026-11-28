@@ -18,6 +18,7 @@ import {
   normalizeCajasPerBulk,
   normalizePresentacion,
   normalizeProductName,
+  normalizeSignedDelta,
   normalizeSku,
   normalizeUnidPerCaja,
 } from "./inventory-normalizers";
@@ -67,7 +68,16 @@ export const MAX_FILE_SIZE = 10 * 1024 * 1024;
 export const MAX_PDF_FILE_SIZE = 7 * 1024 * 1024;
 export const MAX_ROW_COUNT = 10_000;
 
-export const ACCEPTED_EXTENSIONS = [".xlsx", ".xls", ".csv", ".pdf"] as const;
+export const ACCEPTED_EXTENSIONS = [
+  ".xlsx",
+  ".xls",
+  ".csv",
+  ".pdf",
+  ".jpg",
+  ".jpeg",
+  ".png",
+  ".webp",
+] as const;
 
 export const ACCEPTED_MIME_TYPES = [
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -75,6 +85,9 @@ export const ACCEPTED_MIME_TYPES = [
   "text/csv",
   "application/csv",
   "application/pdf",
+  "image/jpeg",
+  "image/png",
+  "image/webp",
 ] as const;
 
 export function validateFile(file: File): {
@@ -197,7 +210,10 @@ export function validateRows(
         : "";
 
     let sku = normalizeSku(rawSku);
-    const countResult = normalizeBultos(rawCountInput);
+    const countResult =
+      mode === "adjust" && usingDirectUnits
+        ? normalizeSignedDelta(rawCountInput)
+        : normalizeBultos(rawCountInput);
     const cajasResult = normalizeCajasPerBulk(rawCajas);
     const unidResult = normalizeUnidPerCaja(rawUnidPerCaja);
     const presentacionResult = normalizePresentacion(rawPresentacion);
@@ -248,7 +264,10 @@ export function validateRows(
           : `${errorPrefix}: Producto no encontrado en el catálogo`;
     } else if (!countResult.isValid) {
       status = "error";
-      message = `${errorPrefix}: La cantidad/bultos debe ser un entero ≥ 0`;
+      message =
+        mode === "adjust"
+          ? `${errorPrefix}: El ajuste debe ser un número entero (ej. +10 o -5)`
+          : `${errorPrefix}: La cantidad/bultos debe ser un entero ≥ 0`;
     } else if (!usingDirectUnits && !presentacionResult.isValid) {
       status = "error";
       message = `${errorPrefix}: Presentación debe ser 1, 3, 6, 12 o 24`;
@@ -262,11 +281,15 @@ export function validateRows(
         ? countResult.value
         : calculateTotalUnits(countResult.value, cajasPerBulk, unitsPerBox);
 
+      // G-08 fix: In `adjust` mode, `totalUnits` IS the signed delta (+N / -N) to apply
+      // onto `product.quantity` (never `totalUnits - product.quantity`, which silently
+      // misbehaved as `replace`).
+      const quantity = totalUnits;
+
       if (mode === "adjust") {
-        const delta = totalUnits - product.quantity;
-        if (product.quantity + delta < 0) {
+        if (product.quantity + quantity < 0) {
           status = "error";
-          message = `${errorPrefix}: Stock resultante negativo (${product.quantity + delta}). Actual: ${product.quantity}`;
+          message = `${errorPrefix}: Stock resultante negativo (${product.quantity + quantity}). Actual: ${product.quantity}`;
         }
       }
 
@@ -278,9 +301,6 @@ export function validateRows(
       if (status === "valid" && countResult.warning) {
         message = `${errorPrefix}: ${countResult.warning}`;
       }
-
-      const quantity =
-        mode === "replace" ? totalUnits : totalUnits - product.quantity;
 
       if (sku && seenSKUs.has(sku)) {
         const prevIndex = seenSKUs.get(sku);

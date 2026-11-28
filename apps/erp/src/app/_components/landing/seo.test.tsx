@@ -71,7 +71,7 @@ describe("Schema.org entity graph builders", () => {
     expect((app.featureList as string[]).length).toBe(ERP_MODULES.length);
   });
 
-  it("builds an ItemList covering all 18 ERP modules", () => {
+  it("builds an ItemList covering all ERP modules", () => {
     const list = modulesItemListJsonLd();
     expect(list["@type"]).toBe("ItemList");
     expect(list.numberOfItems).toBe(ERP_MODULES.length);

@@ -32,7 +32,11 @@ import {
 import { logger } from "../../logger";
 import { runInWorkspaceRls, runInWorkspaceRlsReadonly } from "../../trpc";
 import { sha256Hex } from "./audit";
-import { cosineSimilarity, generateEmbeddings } from "./embeddings";
+import {
+  cosineSimilarity,
+  generateEmbeddings,
+  resolveActiveEmbeddingModelId,
+} from "./embeddings";
 
 type Db = ReturnType<typeof getDb>;
 
@@ -63,6 +67,13 @@ function isUndefinedTableError(err: unknown): boolean {
     (err as { code?: string } | null)?.code ??
     (err as { cause?: { code?: string } } | null)?.cause?.code;
   return code === "42P01";
+}
+
+function isUndefinedColumnError(err: unknown): boolean {
+  const code =
+    (err as { code?: string } | null)?.code ??
+    (err as { cause?: { code?: string } } | null)?.cause?.code;
+  return code === "42703";
 }
 
 function normalizeCodeKey(value: string | null | undefined): string {
@@ -126,14 +137,17 @@ function lexicalSimilarityScore(a: Set<string>, b: Set<string>): number {
   return dice;
 }
 
-export function buildProductSearchDocument(prod: {
-  sku?: string | null;
-  name?: string | null;
-  brandName?: string | null;
-  categoryName?: string | null;
-  barcode?: string | null;
-  descriptionShort?: string | null;
-}): { searchDocument: string; contentHash: string } {
+export function buildProductSearchDocument(
+  prod: {
+    sku?: string | null;
+    name?: string | null;
+    brandName?: string | null;
+    categoryName?: string | null;
+    barcode?: string | null;
+    descriptionShort?: string | null;
+  },
+  embeddingModelId?: string,
+): { searchDocument: string; contentHash: string } {
   const cleanSku = (prod.sku ?? "").trim();
   const cleanName = (prod.name ?? "").trim();
   const parts = [
@@ -146,13 +160,15 @@ export function buildProductSearchDocument(prod: {
   ].filter((p) => p.length > 0);
 
   const searchDocument = parts.join(" | ");
-  const contentHash = sha256Hex(searchDocument);
+  const contentHash = sha256Hex(
+    embeddingModelId ? `${embeddingModelId}|${searchDocument}` : searchDocument,
+  );
   return { searchDocument, contentHash };
 }
 
 /**
  * Synchronizes `public.product_embedding` for a workspace (or a subset of `productIds`),
- * computing embeddings ONLY for products whose `content_hash` is missing or changed.
+ * computing embeddings ONLY for products whose `content_hash` or `embedding_model` is missing/changed.
  * Safe to invoke from `ctx.afterCommit` or before semantic matching.
  */
 export async function syncWorkspaceProductEmbeddings(
@@ -174,6 +190,12 @@ export async function syncWorkspaceProductEmbeddings(
     return { synced: 0, skippedUnchanged: 0, tableAvailable: false };
   }
   const maxLimit = options?.maxBatchLimit ?? 300;
+  let activeModelId = "local-fnv1a:1536";
+  try {
+    activeModelId = resolveActiveEmbeddingModelId();
+  } catch {
+    return { synced: 0, skippedUnchanged: 0, tableAvailable: true };
+  }
 
   let catalogRows: WorkspaceCatalogRow[] = [];
   let existingHashes = new Map<string, string>();
@@ -181,11 +203,58 @@ export async function syncWorkspaceProductEmbeddings(
 
   try {
     await runInWorkspaceRlsReadonly(poolDb, workspaceId, async (tx) => {
-      const productFilter =
+      let targetIds: string[] | null =
         options?.productIds && options.productIds.length > 0
+          ? [...options.productIds]
+          : null;
+
+      // Full-workspace delta cursor: prioritize products missing `product_embedding`
+      // or indexed under an outdated `embedding_model` so catalogs >80–50,000 SKUs
+      // converge 100% across batches without scanning already-synced rows.
+      if (!targetIds && typeof tx.execute === "function") {
+        try {
+          const deltaRes = await tx.execute<{ id: string }>(sql`
+            SELECT p.id
+            FROM public.product p
+            LEFT JOIN public.product_embedding pe
+              ON pe.product_id = p.id
+             AND pe.workspace_id = p.workspace_id
+            WHERE p.workspace_id = ${workspaceId}::uuid
+              AND (pe.product_id IS NULL OR pe.embedding_model <> ${activeModelId})
+            ORDER BY (pe.product_id IS NULL) DESC, p.created_at DESC
+            LIMIT ${maxLimit}
+          `);
+          if (deltaRes.rows.length > 0) {
+            targetIds = deltaRes.rows.map((r) => r.id);
+          }
+        } catch (deltaErr) {
+          if (isUndefinedTableError(deltaErr)) {
+            throw deltaErr;
+          }
+          if (isUndefinedColumnError(deltaErr)) {
+            const fallbackRes = await tx.execute<{ id: string }>(sql`
+              SELECT p.id
+              FROM public.product p
+              LEFT JOIN public.product_embedding pe
+                ON pe.product_id = p.id
+               AND pe.workspace_id = p.workspace_id
+              WHERE p.workspace_id = ${workspaceId}::uuid
+                AND pe.product_id IS NULL
+              ORDER BY p.created_at DESC
+              LIMIT ${maxLimit}
+            `);
+            if (fallbackRes.rows.length > 0) {
+              targetIds = fallbackRes.rows.map((r) => r.id);
+            }
+          }
+        }
+      }
+
+      const productFilter =
+        targetIds && targetIds.length > 0
           ? and(
               eq(Product.workspaceId, workspaceId),
-              inArray(Product.id, [...options.productIds]),
+              inArray(Product.id, targetIds),
             )
           : eq(Product.workspaceId, workspaceId);
 
@@ -204,21 +273,64 @@ export async function syncWorkspaceProductEmbeddings(
         .where(productFilter)
         .orderBy(desc(Product.createdAt))
         .limit(maxLimit);
-      const categories = await tx
-        .select({ id: Category.id, name: Category.name })
-        .from(Category)
-        .where(eq(Category.workspaceId, workspaceId));
-      const brands = await tx
-        .select({ id: Brand.id, name: Brand.name })
-        .from(Brand)
-        .where(eq(Brand.workspaceId, workspaceId));
+
+      if (products.length === 0) {
+        catalogRows = [];
+        return;
+      }
+
+      const loadedIds = products.map((p) => p.id);
+      const catIds = [
+        ...new Set(
+          products
+            .map((p) => p.categoryId)
+            .filter((v): v is string => typeof v === "string" && v.length > 0),
+        ),
+      ];
+      const brandIds = [
+        ...new Set(
+          products
+            .map((p) => p.brandId)
+            .filter((v): v is string => typeof v === "string" && v.length > 0),
+        ),
+      ];
+
+      const categories =
+        catIds.length > 0
+          ? await tx
+              .select({ id: Category.id, name: Category.name })
+              .from(Category)
+              .where(
+                and(
+                  eq(Category.workspaceId, workspaceId),
+                  inArray(Category.id, catIds),
+                ),
+              )
+          : [];
+      const brands =
+        brandIds.length > 0
+          ? await tx
+              .select({ id: Brand.id, name: Brand.name })
+              .from(Brand)
+              .where(
+                and(
+                  eq(Brand.workspaceId, workspaceId),
+                  inArray(Brand.id, brandIds),
+                ),
+              )
+          : [];
       const existing = await tx
         .select({
           productId: ProductEmbedding.productId,
           contentHash: ProductEmbedding.contentHash,
         })
         .from(ProductEmbedding)
-        .where(eq(ProductEmbedding.workspaceId, workspaceId));
+        .where(
+          and(
+            eq(ProductEmbedding.workspaceId, workspaceId),
+            inArray(ProductEmbedding.productId, loadedIds),
+          ),
+        );
 
       const catMap = new Map(categories.map((c) => [c.id, c.name]));
       const brandMap = new Map(brands.map((b) => [b.id, b.name]));
@@ -252,11 +364,19 @@ export async function syncWorkspaceProductEmbeddings(
   let skippedUnchanged = 0;
 
   for (const row of catalogRows) {
-    const { searchDocument, contentHash } = buildProductSearchDocument(row);
+    const { searchDocument, contentHash } = buildProductSearchDocument(
+      row,
+      activeModelId,
+    );
+    const legacyHash = buildProductSearchDocument(row).contentHash;
     if (!row.id || searchDocument.length === 0) {
       continue;
     }
-    if (existingHashes.get(row.id) === contentHash) {
+    const prevHash = existingHashes.get(row.id);
+    if (
+      prevHash === contentHash ||
+      (activeModelId === "local-fnv1a:1536" && prevHash === legacyHash)
+    ) {
       skippedUnchanged++;
       continue;
     }
@@ -276,6 +396,7 @@ export async function syncWorkspaceProductEmbeddings(
   try {
     vectors = await generateEmbeddings(
       toEmbed.map((item) => item.searchDocument),
+      { taskType: "RETRIEVAL_DOCUMENT" },
     );
   } catch (err) {
     logger.warn(
@@ -292,6 +413,7 @@ export async function syncWorkspaceProductEmbeddings(
     workspaceId: string;
     contentHash: string;
     searchDocument: string;
+    embeddingModel: string;
     embedding: number[];
   }[] = [];
 
@@ -304,6 +426,7 @@ export async function syncWorkspaceProductEmbeddings(
       workspaceId,
       contentHash: entry.contentHash,
       searchDocument: entry.searchDocument,
+      embeddingModel: activeModelId,
       embedding: vec,
     });
   }
@@ -328,6 +451,7 @@ export async function syncWorkspaceProductEmbeddings(
               set: {
                 contentHash: sql`excluded.content_hash`,
                 searchDocument: sql`excluded.search_document`,
+                embeddingModel: sql`excluded.embedding_model`,
                 embedding: sql`excluded.embedding`,
                 updatedAt: sql`now()`,
               },
@@ -337,6 +461,35 @@ export async function syncWorkspaceProductEmbeddings(
       { statementTimeoutMs: 15_000 },
     );
   } catch (err) {
+    if (isUndefinedColumnError(err)) {
+      // Pre-040 fallback when `embedding_model` column has not yet been applied
+      const UPSERT_CHUNK_SIZE = 100;
+      await runInWorkspaceRls(
+        poolDb,
+        workspaceId,
+        async (tx) => {
+          for (let i = 0; i < upsertRows.length; i += UPSERT_CHUNK_SIZE) {
+            const chunk = upsertRows
+              .slice(i, i + UPSERT_CHUNK_SIZE)
+              .map(({ embeddingModel: _m, ...rest }) => rest);
+            await tx
+              .insert(ProductEmbedding)
+              .values(chunk)
+              .onConflictDoUpdate({
+                target: ProductEmbedding.productId,
+                set: {
+                  contentHash: sql`excluded.content_hash`,
+                  searchDocument: sql`excluded.search_document`,
+                  embedding: sql`excluded.embedding`,
+                  updatedAt: sql`now()`,
+                },
+              });
+          }
+        },
+        { statementTimeoutMs: 15_000 },
+      );
+      return { synced: upsertRows.length, skippedUnchanged, tableAvailable };
+    }
     if (isUndefinedTableError(err)) {
       tableAvailable = false;
       return { synced: 0, skippedUnchanged, tableAvailable };
@@ -439,6 +592,23 @@ export async function matchImportedItemsToCatalog(
   });
 
   // 2. Load workspace catalog snapshot + categories + aliases + brands in one short READ ONLY tx
+  //    If catalog >= 5,000 SKUs, also run targeted SQL exact SKU/barcode lookup so zero SKUs are missed.
+  const candidateNormSkus = [
+    ...new Set(
+      items
+        .filter((it) => !it.skuAutoGenerated && it.sku)
+        .map((it) => normalizeCodeKey(it.sku))
+        .filter((k) => k.length > 0),
+    ),
+  ];
+  const candidateNormBarcodes = [
+    ...new Set(
+      items
+        .map((it) => normalizeCodeKey(it.barcode))
+        .filter((k) => k.length > 0),
+    ),
+  ];
+
   const snapshot = await runInWorkspaceRlsReadonly(
     poolDb,
     workspaceId,
@@ -457,6 +627,69 @@ export async function matchImportedItemsToCatalog(
         .from(Product)
         .where(eq(Product.workspaceId, workspaceId))
         .limit(5000);
+
+      // Eliminate the 5,000-SKU exact-match ceiling on large enterprise catalogs
+      if (
+        products.length >= 5000 &&
+        typeof tx.execute === "function" &&
+        (candidateNormSkus.length > 0 || candidateNormBarcodes.length > 0)
+      ) {
+        const seenIds = new Set(products.map((p) => p.id));
+        const skuElems =
+          candidateNormSkus.length > 0
+            ? sql`ARRAY[${sql.join(
+                candidateNormSkus.map((s) => sql`${s}`),
+                sql`, `,
+              )}]::text[]`
+            : sql`ARRAY[]::text[]`;
+        const barElems =
+          candidateNormBarcodes.length > 0
+            ? sql`ARRAY[${sql.join(
+                candidateNormBarcodes.map((b) => sql`${b}`),
+                sql`, `,
+              )}]::text[]`
+            : sql`ARRAY[]::text[]`;
+
+        const extraExact = await tx.execute<{
+          id: string;
+          sku: string;
+          barcode: string | null;
+          name: string;
+          description_short: string | null;
+          category_id: string | null;
+          brand_id: string | null;
+        }>(sql`
+          SELECT
+            p.id,
+            p.sku,
+            p.barcode,
+            p.name,
+            p.description_short,
+            p.category_id,
+            p.brand_id
+          FROM public.product p
+          WHERE p.workspace_id = ${workspaceId}::uuid
+            AND (
+              (${candidateNormSkus.length > 0} AND upper(regexp_replace(p.sku, '[\s-]+', '', 'g')) = ANY(${skuElems}))
+              OR (${candidateNormBarcodes.length > 0} AND p.barcode IS NOT NULL AND upper(regexp_replace(p.barcode, '[\s-]+', '', 'g')) = ANY(${barElems}))
+            )
+        `);
+        for (const r of extraExact.rows) {
+          if (!seenIds.has(r.id)) {
+            seenIds.add(r.id);
+            products.push({
+              id: r.id,
+              sku: r.sku,
+              barcode: r.barcode,
+              name: r.name,
+              descriptionShort: r.description_short,
+              categoryId: r.category_id,
+              brandId: r.brand_id,
+            });
+          }
+        }
+      }
+
       const categories = await tx
         .select({ id: Category.id, name: Category.name })
         .from(Category)
@@ -511,13 +744,27 @@ export async function matchImportedItemsToCatalog(
     (typeof snapshot.products)[number]
   >();
   const productTokens = new Map<string, Set<string>>();
+  const productsByToken = new Map<string, string[]>();
+
+  const indexProductTokens = (prod: (typeof snapshot.products)[number]) => {
+    const toks = normalizeTextTokens(prod.name);
+    productTokens.set(prod.id, toks);
+    for (const tok of toks) {
+      const postings = productsByToken.get(tok);
+      if (postings) {
+        postings.push(prod.id);
+      } else {
+        productsByToken.set(tok, [prod.id]);
+      }
+    }
+  };
 
   for (const prod of snapshot.products) {
     const skuKey = normalizeCodeKey(prod.sku);
     if (skuKey) productByNormSku.set(skuKey, prod);
     const barKey = normalizeCodeKey(prod.barcode);
     if (barKey) productByBarcode.set(barKey, prod);
-    productTokens.set(prod.id, normalizeTextTokens(prod.name));
+    indexProductTokens(prod);
   }
 
   const results = new Array<CatalogSemanticMatchResult | null>(
@@ -604,12 +851,15 @@ export async function matchImportedItemsToCatalog(
 
   let itemVectors: number[][] | null;
   try {
-    itemVectors = await generateEmbeddings(queryTexts);
+    itemVectors = await generateEmbeddings(queryTexts, {
+      taskType: "RETRIEVAL_QUERY",
+      cacheScope: workspaceId,
+    });
   } catch {
     itemVectors = null;
   }
 
-  // 5. Retrieve top-3 vector neighbors per unresolved item (pgvector HNSW if 038 active, else in-memory fallback)
+  // 5. Retrieve top-5 vector + lexical SQL neighbors per unresolved item (scales beyond 50,000 SKUs)
   const vectorTopByItem = new Map<
     number,
     { productId: string; similarity: number }[]
@@ -623,7 +873,11 @@ export async function matchImportedItemsToCatalog(
         bStart < unresolvedIndices.length;
         bStart += HNSW_BATCH_SIZE
       ) {
-        const batchEntries: { origIdx: number; vecLiteral: string }[] = [];
+        const batchEntries: {
+          origIdx: number;
+          vecLiteral: string;
+          qText: string;
+        }[] = [];
         const end = Math.min(
           unresolvedIndices.length,
           bStart + HNSW_BATCH_SIZE,
@@ -631,10 +885,12 @@ export async function matchImportedItemsToCatalog(
         for (let u = bStart; u < end; u++) {
           const origIdx = unresolvedIndices[u];
           const qVec = itemVectors[u];
-          if (origIdx === undefined || !qVec) continue;
+          const item = origIdx !== undefined ? items[origIdx] : undefined;
+          if (origIdx === undefined || !qVec || !item) continue;
           batchEntries.push({
             origIdx,
             vecLiteral: `[${qVec.map((v) => (Number.isFinite(v) ? v : 0)).join(",")}]`,
+            qText: `${item.name} ${item.brandRaw ?? ""}`.trim().slice(0, 180),
           });
         }
         if (batchEntries.length === 0) continue;
@@ -647,36 +903,89 @@ export async function matchImportedItemsToCatalog(
               sql`DO $$ BEGIN PERFORM set_config('hnsw.ef_search', '80', true); BEGIN PERFORM set_config('hnsw.iterative_scan', 'relaxed_order', true); EXCEPTION WHEN OTHERS THEN NULL; END; END $$;`,
             );
 
-            // Single LATERAL round-trip per 50-item batch (Supavisor :6543 safe)
-            const arrayElems = sql.join(
+            const vecElems = sql.join(
               batchEntries.map((b) => sql`${b.vecLiteral}`),
+              sql`, `,
+            );
+            const txtElems = sql.join(
+              batchEntries.map((b) => sql`${b.qText}`),
               sql`, `,
             );
             const lateralRes = await tx.execute<{
               ord: number;
               product_id: string;
               distance: number;
+              sku: string;
+              barcode: string | null;
+              name: string;
+              description_short: string | null;
+              category_id: string | null;
+              brand_id: string | null;
             }>(sql`
               SELECT
                 q.ord::int AS ord,
                 n.product_id,
-                n.distance
-              FROM unnest(ARRAY[${arrayElems}]::text[]) WITH ORDINALITY AS q(vec_txt, ord)
+                n.distance,
+                p.sku,
+                p.barcode,
+                p.name,
+                p.description_short,
+                p.category_id,
+                p.brand_id
+              FROM unnest(ARRAY[${vecElems}]::text[], ARRAY[${txtElems}]::text[]) WITH ORDINALITY AS q(vec_txt, q_txt, ord)
               CROSS JOIN LATERAL (
                 SELECT
-                  pe.product_id,
-                  (pe.embedding OPERATOR(extensions.<=>) q.vec_txt::extensions.vector) AS distance
-                FROM public.product_embedding pe
-                WHERE pe.workspace_id = ${workspaceId}::uuid
-                ORDER BY pe.embedding OPERATOR(extensions.<=>) q.vec_txt::extensions.vector ASC
-                LIMIT 3
+                  cand.product_id,
+                  MIN(cand.distance) AS distance
+                FROM (
+                  (
+                    SELECT
+                      pe.product_id,
+                      (pe.embedding OPERATOR(extensions.<=>) q.vec_txt::extensions.vector) AS distance
+                    FROM public.product_embedding pe
+                    WHERE pe.workspace_id = ${workspaceId}::uuid
+                    ORDER BY pe.embedding OPERATOR(extensions.<=>) q.vec_txt::extensions.vector ASC
+                    LIMIT 4
+                  )
+                  UNION ALL
+                  (
+                    SELECT
+                      pe2.product_id,
+                      (pe2.embedding OPERATOR(extensions.<=>) q.vec_txt::extensions.vector) AS distance
+                    FROM public.product_embedding pe2
+                    WHERE pe2.workspace_id = ${workspaceId}::uuid
+                      AND length(q.q_txt) >= 2
+                      AND pe2.search_document % q.q_txt
+                    ORDER BY extensions.similarity(pe2.search_document, q.q_txt) DESC
+                    LIMIT 3
+                  )
+                ) cand
+                GROUP BY cand.product_id
+                ORDER BY MIN(cand.distance) ASC
+                LIMIT 5
               ) n
+              INNER JOIN public.product p
+                ON p.id = n.product_id
+               AND p.workspace_id = ${workspaceId}::uuid
               ORDER BY q.ord ASC, n.distance ASC
             `);
 
             for (const row of lateralRes.rows) {
               const entry = batchEntries[Number(row.ord) - 1];
               if (!entry) continue;
+              if (!productById.has(row.product_id)) {
+                const hydratedProd = {
+                  id: row.product_id,
+                  sku: row.sku,
+                  barcode: row.barcode,
+                  name: row.name,
+                  descriptionShort: row.description_short,
+                  categoryId: row.category_id,
+                  brandId: row.brand_id,
+                };
+                productById.set(row.product_id, hydratedProd);
+                indexProductTokens(hydratedProd);
+              }
               const list = vectorTopByItem.get(entry.origIdx) ?? [];
               list.push({
                 productId: row.product_id,
@@ -728,7 +1037,9 @@ export async function matchImportedItemsToCatalog(
             descriptionShort: p.descriptionShort,
           }).searchDocument,
       );
-      const catVectors = await generateEmbeddings(catDocs);
+      const catVectors = await generateEmbeddings(catDocs, {
+        taskType: "RETRIEVAL_DOCUMENT",
+      });
       for (let u = 0; u < unresolvedIndices.length; u++) {
         const origIdx = unresolvedIndices[u];
         const qVec = itemVectors[u];
@@ -747,7 +1058,7 @@ export async function matchImportedItemsToCatalog(
     }
   }
 
-  // 6. Hybrid Lexical + Semantic Vector Scoring
+  // 6. Hybrid Lexical (Inverted Posting Index) + Semantic Vector Scoring
   for (const idx of unresolvedIndices) {
     const item = items[idx];
     if (!item) continue;
@@ -758,13 +1069,25 @@ export async function matchImportedItemsToCatalog(
 
     let bestLexicalProdId: string | null = null;
     let bestLexicalScore = 0;
-    for (const prod of snapshot.products) {
-      const pToks = productTokens.get(prod.id);
-      if (!pToks) continue;
-      const lexScore = lexicalSimilarityScore(itemToks, pToks);
-      if (lexScore > bestLexicalScore) {
-        bestLexicalScore = lexScore;
-        bestLexicalProdId = prod.id;
+
+    if (itemToks.size > 0) {
+      const candidateProdIds = new Set<string>();
+      for (const tok of itemToks) {
+        const postings = productsByToken.get(tok);
+        if (postings) {
+          for (const pid of postings) {
+            candidateProdIds.add(pid);
+          }
+        }
+      }
+      for (const pid of candidateProdIds) {
+        const pToks = productTokens.get(pid);
+        if (!pToks) continue;
+        const lexScore = lexicalSimilarityScore(itemToks, pToks);
+        if (lexScore > bestLexicalScore) {
+          bestLexicalScore = lexScore;
+          bestLexicalProdId = pid;
+        }
       }
     }
 

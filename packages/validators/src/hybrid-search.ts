@@ -63,6 +63,9 @@ export const QUICK_QUERY_INTENT_TYPES = [
   "containers_status",
   "exchange_rate",
   "catalog_lookup",
+  "document_rag_qa",
+  "customer_rfm_segments",
+  "replenishment_opportunities",
 ] as const;
 
 export const quickQueryIntentTypeSchema = z.enum(QUICK_QUERY_INTENT_TYPES);
