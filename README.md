@@ -675,17 +675,72 @@ erDiagram
 
 Cendaro's document intelligence engine turns raw commercial paperwork (**13 canonical document types** up to **50 MB**) into exact relational line items and grounded trilingual answers (`ES` / `EN` / `ZH`)—holding **zero PostgreSQL connections** during external AI HTTP inference and cutting routine API calls by **60–100%**.
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/diagrams/idp-rag-engine-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/diagrams/idp-rag-engine-light.svg" />
-    <img src="docs/assets/diagrams/idp-rag-engine-dark.svg" alt="Cendaro Universal IDP and Dual-Path Hybrid RAG Engine Architecture" width="100%" />
-  </picture>
-</p>
+### Multimodal Ingestion & Dual-Store Topology
 
-<p align="center">
-  <sub><strong>3-Stage Zero-PII Document Pipeline</strong> — Async non-blocking ingestion (<code>0</code> held DB connections), pre-wire <code>AES-256-GCM</code> PII/FOB tokenization, dual vector + exact-SQL storage, and confidence-gated hybrid <code>RRF (k=60)</code> retrieval across Light &amp; Dark themes.</sub>
-</p>
+```mermaid
+%%{init: {'flowchart': {'wrappingWidth': 380, 'nodeSpacing': 36, 'rankSpacing': 42}}}%%
+flowchart TB
+  DOC(["Commercial Upload · 13 Schemas (<= 50 MB)<br/>.pdf · .xlsx · .xls · .csv · Images"])
+  QUEUE[["Durable Async Queue (document_ingestion_job)<br/>SSRF + SHA-256 Dedupe · FOR UPDATE SKIP LOCKED<br/>deferRlsTransaction = true (0 Held DB Conns)"]]
+
+  VLM["Gemini 3.8 VLM Multimodal Vision<br/>Scanned PDFs, B/Ls, DUAs & Photos<br/>(Automatic flash-lite Failover)"]
+  XLSX["Merged-Sheet & Photo Compiler<br/>Unrolls 2-Row !merges + xl/drawings<br/>CNY/VES/EUR -> USD · 0ms Profile Cache"]
+
+  SCRUB{{"Pre-Wire Zero-PII & Cost Airlock<br/>Tokenizes SENIAT RIF · IBAN · Cards · FOB Costs"}}
+
+  VAULT[("rag_pii_vault<br/>Per-Tenant HKDF-SHA256<br/>AES-256-GCM (12B IV · 16B Tag)")]
+  CHUNKS[("rag_document_chunks<br/>100:1 Batch gemini-embedding-001<br/>halfvec(1536) HNSW + search_tsv GIN")]
+  ITEMS[("rag_document_items<br/>Exact SQL Numeric Rows<br/>qty · cartons · kg · cbm · total_usd")]
+
+  DOC --> QUEUE
+  QUEUE -->|"PDF / Scanned Image"| VLM
+  QUEUE -->|"XLSX / XLS / CSV"| XLSX
+  VLM --> SCRUB
+  XLSX --> SCRUB
+  SCRUB -.->|"Ciphertext"| VAULT
+  SCRUB -->|"Surrogate Chunks (ES/EN/ZH)"| CHUNKS
+  SCRUB -->|"Exact Line Items"| ITEMS
+```
+
+### Adaptive Dual-Path Retrieval & Zero-PII Synthesis
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor U as User / Copilot
+  participant G as Guardrails & L1 LRU
+  participant R as Adaptive Router
+  participant DB as PostgreSQL 17 (RLS)
+  participant RK as Confidence Reranker
+  participant AI as Spotlighted Synthesis
+
+  U->>+G: Ask Document Question (/documents or ⌘K)
+  G->>G: UTF-8 NFKC + Plane-14 Strip & Prompt-Injection Check
+  alt Tenant L1 LRU or Single-Flight Cache Hit (MED-01)
+    G-->>U: Instant Cached Cited Answer (0 API Calls)
+  else Cache Miss
+    G->>+R: Sanitized Query + Workspace Role Context
+    par Quantitative Totals / Counts
+      R->>+DB: Exact SUM / COUNT / AVG + roundMoney2 (rag_document_items)
+      DB-->>-R: Deterministic Numeric Summary (0 LLM Math Drift)
+    and Semantic / SKU / Clause Retrieval
+      R->>+DB: Hybrid RRF k=60 (halfvec HNSW + search_tsv GIN)
+      DB-->>-R: Top-35 Tenant-Isolated Chunks (READ ONLY Tx)
+      R->>+RK: Evaluate Top-1 Margin & Exact Code Overlap
+      alt Clear Winner (< 0.2ms)
+        RK-->>R: Deterministic Rank (0 LLM Calls)
+      else Ambiguous Tie
+        RK-->>-R: gemini-3.5-flash-lite Listwise Top-K
+      end
+    end
+    R->>+AI: 128-Bit Nonced <DATA_BOUNDARY> + Evidence
+    AI->>AI: zod/v4 Citations + Barcode-Safe Output DLP
+    AI->>DB: Role-Gated Vault Rehydration + WORM rag_audit_log
+    AI-->>-R: Verified Grounded Payload (0% FOB Leak to Floor)
+    R-->>-G: Cited Answer + Exact Totals
+    G-->>-U: Render Answer with Clickable Citations
+  end
+```
 
 | Stage & Subsystem                        | Engineering Mechanism                                                                                                                                                                                                                                               | Operational & Cost Guarantee                                                                               | Source & CI Proof                                                                                                                                                                                      |
 | :--------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | :--------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -740,17 +795,32 @@ flowchart LR
 
 Cendaro enforces an **8-Layer Zero-Trust & Defense-in-Depth Security Architecture** organized across four hardened perimeters—combining mandatory admin MFA, AST-verified RBAC, PostgreSQL `FORCE ROW LEVEL SECURITY`, append-only cryptographic ledgers, and pre-wire AI data loss prevention.
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/diagrams/security-architecture-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/diagrams/security-architecture-light.svg" />
-    <img src="docs/assets/diagrams/security-architecture-dark.svg" alt="Cendaro 8-Layer Enterprise and Zero-PII AI Defense-in-Depth Security Model" width="100%" />
-  </picture>
-</p>
+### 8-Layer Defense-in-Depth Topology
 
-<p align="center">
-  <sub><strong>4-Tier · 8-Layer Defense-in-Depth Posture</strong> — Every request traverses edge JWKS + <code>AAL2</code> MFA, AST-enforced <code>meta.authz</code> RBAC, tenant-scoped <code>FORCE RLS</code>, and <code>SHA-256</code> WORM audit chains before touching commercial ledgers or AI inference.</sub>
-</p>
+```mermaid
+%%{init: {'flowchart': {'wrappingWidth': 360, 'nodeSpacing': 28, 'rankSpacing': 44}}}%%
+flowchart TB
+  ING(["HTTPS Request · Auth · Upload · AI Prompt"])
+
+  L7["L7 · Transport & Upload Guards<br/>HSTS Preload · Per-Request CSP Nonce<br/>CSRF Origin · SSRF & 10MB Zip Caps"]
+  L1["L1 · Auth, Turnstile & MFA<br/>HttpOnly SSR Cookies · Local JWKS<br/>Mandatory Owner/Admin TOTP AAL2"]
+  L6["L6 · Persistent Rate Limiting<br/>PostgreSQL 5/60s IP · 10/15m Account<br/>15m Hard Lockout · 4-Rule AI Quotas"]
+
+  L2[["L2 · Declarative RBAC & Scoping<br/>5 AST meta.authz Builders · 352 Grants<br/>Vendor Scope · 0% FOB/Debt Leak"]]
+  L8[["L8 · Session & Supply-Chain Gate<br/>Dual-Layer 30m Idle Auto-Logout<br/>SHA-Pinned CI · 24h Quarantine · CodeQL"]]
+
+  L3[("L3 · PostgreSQL 17 FORCE RLS<br/>SET LOCAL ROLE app_user + app.workspace_id<br/>SET TRANSACTION READ ONLY (25006)<br/>Single-Writer Balance Triggers")]
+  L4[("L4 · WORM & GCM-256 Vaults<br/>Advisory-Locked SHA-256 Audit Chain<br/>RFC 6962 Merkle · WORM Consent (42501)<br/>Per-Tenant HKDF Secret Vaults")]
+  L5{{"L5 · Zero-PII AI Guardrails & DLP<br/>Pre-Wire PII/FOB Scrub · Plane-14 Strip<br/>128-Bit Nonced Spotlighting · MED-01 LRU"}}
+
+  ING --> L7 & L1 & L6
+  L7 & L1 & L6 --> L2
+  L8 -.->|"30m Idle & CI Gate"| L2
+  L2 -->|"Scoped SQL Tx"| L3
+  L2 -->|"Audit & Vault Keys"| L4
+  L2 -->|"Deferred-RLS AI IO"| L5
+  L5 -.->|"Tokenize / Rehydrate"| L4
+```
 
 |  Layer   | Security Controls & Cryptographic Primitives                                                                                                                                                                                               | Threat Vector Neutralized                                                                   | Enforcement & CI Verification                                                                                                                                        |
 | :------: | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
