@@ -8,11 +8,15 @@ ALTER TYPE public.erp_module ADD VALUE IF NOT EXISTS 'campaigns';
 BEGIN;
 
 INSERT INTO public.permission (module, action, description)
-SELECT m::public.erp_module,
-       a::public.permission_action,
-       CASE WHEN m = 'documents' THEN 'Centro Documental IA: ' ELSE 'Campañas e Inteligencia Comercial: ' END || a
-FROM unnest(ARRAY['documents', 'campaigns']) AS m
-CROSS JOIN unnest(ARRAY['create', 'read', 'update', 'delete', 'approve', 'export']) AS a
+SELECT m,
+       a,
+       CASE
+         WHEN m = 'documents' THEN 'Centro Documental IA: '
+         WHEN m = 'campaigns' THEN 'Campañas e Inteligencia Comercial: '
+         ELSE initcap(replace(m::text, '_', ' ')) || ': '
+       END || a::text
+FROM unnest(enum_range(NULL::public.erp_module)) AS m
+CROSS JOIN unnest(enum_range(NULL::public.permission_action)) AS a
 ON CONFLICT (module, action) DO NOTHING;
 
 CREATE TEMP TABLE authz_desired (module text, action text, role text) ON COMMIT DROP;

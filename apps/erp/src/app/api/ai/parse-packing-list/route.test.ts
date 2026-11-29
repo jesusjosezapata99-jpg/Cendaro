@@ -347,7 +347,8 @@ describe("POST /api/ai/parse-packing-list", () => {
     });
 
     it("rejects leading-whitespace foreign storage URLs and blocks reflected catalog markers (FINDING-03, FINDING-04)", async () => {
-      const { isOwnedStorageUrl } = await import("./route");
+      const { isOwnedStorageUrl, resolveOwnedStorageFetchUrl } =
+        await import("./route");
       const { env } = await import("~/env");
       const { evaluateInputGuardrails, scanOutputDLP } =
         await import("@cendaro/api");
@@ -358,6 +359,12 @@ describe("POST /api/ai/parse-packing-list", () => {
           WORKSPACE,
         ),
       ).toBe(false);
+      expect(
+        resolveOwnedStorageFetchUrl(
+          `   https://evil.supabase.co/storage/v1/object/public/packing/${WORKSPACE}/img.jpg`,
+          WORKSPACE,
+        ),
+      ).toBeNull();
       // Embedded ASCII control / tab traversal & WHATWG differential bypasses MUST fail
       expect(
         isOwnedStorageUrl(
@@ -377,6 +384,14 @@ describe("POST /api/ai/parse-packing-list", () => {
           WORKSPACE,
         ),
       ).toBe(true);
+      expect(
+        resolveOwnedStorageFetchUrl(
+          `   ${env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/packing/${WORKSPACE}/sub/img%201.jpg   `,
+          WORKSPACE,
+        ),
+      ).toBe(
+        `${new URL(env.NEXT_PUBLIC_SUPABASE_URL).origin}/storage/v1/object/public/packing/${WORKSPACE}/sub/img%201.jpg`,
+      );
 
       // Cell injection AND horizontal multi-cell split injection are caught by evaluateInputGuardrails
       expect(

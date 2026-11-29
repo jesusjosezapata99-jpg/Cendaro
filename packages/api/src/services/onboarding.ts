@@ -65,15 +65,42 @@ export interface ProvisionStarterWorkspaceResult {
   alreadyExisted: boolean;
 }
 
+/**
+ * Linear-time O(n) ASCII slug normalizer with zero regex backtracking.
+ * Bounds input length prior to Unicode decomposition, emits `[a-z0-9]`,
+ * and collapses consecutive separators into single interior hyphens.
+ */
+function slugifyAsciiLinear(raw: string, maxLength: number): string {
+  const normalized = raw.trim().slice(0, 256).toLowerCase().normalize("NFD");
+  let out = "";
+  let pendingHyphen = false;
+
+  for (let i = 0; i < normalized.length; i++) {
+    const code = normalized.charCodeAt(i);
+    // Skip Unicode combining diacritical marks (U+0300..U+036F)
+    if (code >= 0x0300 && code <= 0x036f) {
+      continue;
+    }
+    const isAlphaNum =
+      (code >= 0x30 && code <= 0x39) || (code >= 0x61 && code <= 0x7a);
+    if (isAlphaNum) {
+      if (pendingHyphen && out.length > 0) {
+        if (out.length + 1 >= maxLength) break;
+        out += "-";
+      }
+      pendingHyphen = false;
+      out += String.fromCharCode(code);
+      if (out.length >= maxLength) break;
+    } else if (out.length > 0) {
+      pendingHyphen = true;
+    }
+  }
+
+  return out;
+}
+
 export function buildWorkspaceSlugBase(name: string): string {
-  const clean = name
-    .trim()
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 96);
+  const clean = slugifyAsciiLinear(name, 96);
   return clean || "empresa";
 }
 

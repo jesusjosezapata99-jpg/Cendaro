@@ -226,6 +226,15 @@ describe("Onboarding & Commercial Lead Zod v4 validators", () => {
     expect(buildWorkspaceSlugBase("Importadora Central C.A.")).toBe(
       "importadora-central-c-a",
     );
+
+    // Linear O(n) ReDoS regression guard against pathological hyphen runs
+    const adversarial = `${"-".repeat(50_000)}a`;
+    const t0 = performance.now();
+    expect(buildWorkspaceSlugBase(adversarial)).toBe("empresa");
+    expect(performance.now() - t0).toBeLessThan(50);
+    expect(buildWorkspaceSlugBase(`---Distribuidora---Norte---`)).toBe(
+      "distribuidora-norte",
+    );
   });
 
   it("accepts both email identifier and legacy username in unifiedLoginSchema", () => {

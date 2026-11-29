@@ -4331,6 +4331,18 @@ export const ragDocuments = pgTable(
   ],
 ).enableRLS();
 
+export const tsvector = customType<{ data: string; driverData: string }>({
+  dataType() {
+    return "tsvector";
+  },
+});
+
+const RAG_CHUNK_SEARCH_TSV_SQL =
+  "setweight(to_tsvector('simple', coalesce(section_title, '')), 'A') || setweight(to_tsvector('spanish', coalesce(content, '')), 'B') || setweight(to_tsvector('simple', coalesce(content, '')), 'C')";
+
+const PRODUCT_EMBEDDING_SEARCH_TSV_SQL =
+  "setweight(to_tsvector('spanish', coalesce(search_document, '')), 'A') || setweight(to_tsvector('simple', coalesce(search_document, '')), 'B')";
+
 /**
  * Hierarchical chunks and vector embeddings (1536 dims) for semantic + lexical retrieval.
  */
@@ -4363,6 +4375,10 @@ export const ragDocumentChunks = pgTable(
     metadata: t.jsonb().notNull().default({}),
     tokenCount: t.integer(),
     embedding: vector("embedding", { dimensions: 1536 }).notNull(),
+    /** Generated full-text tsvector (migration 040); never written by the app. */
+    searchTsv: tsvector("search_tsv").generatedAlwaysAs(
+      sql.raw(RAG_CHUNK_SEARCH_TSV_SQL),
+    ),
     createdAt: t
       .timestamp({ mode: "date", withTimezone: true })
       .defaultNow()
@@ -4651,6 +4667,10 @@ export const ProductEmbedding = pgTable(
       .notNull()
       .default("gemini-embedding-001:1536"),
     embedding: vector("embedding", { dimensions: 1536 }).notNull(),
+    /** Generated full-text tsvector (migration 040); never written by the app. */
+    searchTsv: tsvector("search_tsv").generatedAlwaysAs(
+      sql.raw(PRODUCT_EMBEDDING_SEARCH_TSV_SQL),
+    ),
     updatedAt: t
       .timestamp({ mode: "date", withTimezone: true })
       .defaultNow()

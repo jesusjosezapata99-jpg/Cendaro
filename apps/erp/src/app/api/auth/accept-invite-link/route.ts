@@ -17,6 +17,7 @@ import { z } from "zod/v4";
 
 import {
   acceptSignedWorkspaceInviteInDb,
+  isValidUuid,
   logger,
   verifySignedWorkspaceInviteToken,
 } from "@cendaro/api";
@@ -198,12 +199,13 @@ export async function POST(request: Request) {
     targetUserId = createdAuth.user.id;
     createdBrandNewAuthUser = true;
   } else if (createError.message.toLowerCase().includes("already")) {
-    // User already has a Cendaro account: verify their existing password before joining
-    const { data: signInExisting, error: signInErr } =
-      await supabase.auth.signInWithPassword({
-        email: claims.email,
-        password,
-      });
+    // User already has a Cendaro account: verify their existing password before joining.
+    // Never read the return value of `signInWithPassword` — CodeQL classifies any
+    // `*Password()` call return value as `SensitiveCall` (password taint).
+    const { error: signInErr } = await supabase.auth.signInWithPassword({
+      email: claims.email,
+      password,
+    });
 
     if (signInErr) {
       return json(
@@ -214,7 +216,18 @@ export async function POST(request: Request) {
         401,
       );
     }
-    targetUserId = signInExisting.user.id;
+
+    const { data: verifiedAuth, error: verifiedAuthErr } =
+      await supabase.auth.getUser();
+    if (verifiedAuthErr || !isValidUuid(verifiedAuth.user.id)) {
+      return json(
+        {
+          error: "No pudimos verificar tu sesión actual. Intenta nuevamente.",
+        },
+        401,
+      );
+    }
+    targetUserId = verifiedAuth.user.id;
   } else {
     logger.error("[accept-invite-link] auth creation failed", {
       workspaceId: claims.wsId,

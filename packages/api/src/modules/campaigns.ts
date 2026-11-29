@@ -57,14 +57,35 @@ import { logAudit } from "./audit";
 import { vendorScopeId } from "./vendor-scope";
 
 function slugifyTag(raw: string): string {
-  return raw
+  const normalized = raw
+    .slice(0, 256)
     .normalize("NFKC")
     .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 64);
+    .toLowerCase();
+  let out = "";
+  let pendingHyphen = false;
+
+  for (let i = 0; i < normalized.length; i++) {
+    const code = normalized.charCodeAt(i);
+    if (code >= 0x0300 && code <= 0x036f) {
+      continue;
+    }
+    const isAlphaNum =
+      (code >= 0x30 && code <= 0x39) || (code >= 0x61 && code <= 0x7a);
+    if (isAlphaNum) {
+      if (pendingHyphen && out.length > 0) {
+        if (out.length + 1 >= 64) break;
+        out += "-";
+      }
+      pendingHyphen = false;
+      out += String.fromCharCode(code);
+      if (out.length >= 64) break;
+    } else if (out.length > 0) {
+      pendingHyphen = true;
+    }
+  }
+
+  return out;
 }
 
 export const campaignsRouter = createTRPCRouter({

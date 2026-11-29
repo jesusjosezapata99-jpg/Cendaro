@@ -1037,6 +1037,73 @@ export function isOwnedStorageUrl(url: string, workspaceId: string): boolean {
   return prefixRe.test(parsed.pathname);
 }
 
+/**
+ * Reconstructs a canonical, SSRF-free Supabase Storage URL anchored strictly
+ * to the server-configured `env.NEXT_PUBLIC_SUPABASE_URL` origin and the
+ * caller's verified `workspaceId`, encoding every path segment with
+ * `encodeURIComponent` so untrusted URL strings never flow to `fetch()`.
+ */
+export function resolveOwnedStorageFetchUrl(
+  rawUrl: string,
+  workspaceId: string,
+): string | null {
+  if (!isOwnedStorageUrl(rawUrl, workspaceId)) {
+    return null;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return null;
+  }
+
+  const publicPrefix = "/storage/v1/object/public/";
+  if (!parsed.pathname.toLowerCase().startsWith(publicPrefix)) {
+    return null;
+  }
+
+  const rawSegments = parsed.pathname.slice(publicPrefix.length).split("/");
+  const [rawBucket, rawTenantSegment, ...rawObjectSegments] = rawSegments;
+  if (
+    !rawBucket ||
+    !rawTenantSegment ||
+    rawObjectSegments.length === 0 ||
+    rawTenantSegment.toLowerCase() !== workspaceId.toLowerCase()
+  ) {
+    return null;
+  }
+
+  if (!/^[A-Za-z0-9._-]+$/.test(rawBucket)) {
+    return null;
+  }
+
+  const safeObjectSegments: string[] = [];
+  for (const seg of rawObjectSegments) {
+    if (!seg) return null;
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(seg);
+    } catch {
+      return null;
+    }
+    if (
+      decoded.length === 0 ||
+      decoded === "." ||
+      decoded === ".." ||
+      decoded.includes("/") ||
+      decoded.includes("\\") ||
+      hasAsciiControlOrWhitespace(seg)
+    ) {
+      return null;
+    }
+    safeObjectSegments.push(encodeURIComponent(decoded));
+  }
+
+  const trustedOrigin = new URL(env.NEXT_PUBLIC_SUPABASE_URL).origin;
+  const safeBucket = encodeURIComponent(rawBucket);
+  return `${trustedOrigin}${publicPrefix}${safeBucket}/${workspaceId}/${safeObjectSegments.join("/")}`;
+}
+
 export async function POST(request: NextRequest) {
   if (!isTrustedOrigin(request.headers, request.url)) {
     return NextResponse.json(
@@ -1189,10 +1256,10 @@ export async function POST(request: NextRequest) {
         .filter((row) => row.some((c) => c.length > 0));
 
       if (body.imageUrls && body.imageUrls.length > 0) {
-        const hasForeignUrl = body.imageUrls.some(
-          (url) => !isOwnedStorageUrl(url, member.workspaceId),
+        const resolvedStorageUrls = body.imageUrls.map((url) =>
+          resolveOwnedStorageFetchUrl(url, member.workspaceId),
         );
-        if (hasForeignUrl) {
+        if (resolvedStorageUrls.some((safeUrl) => safeUrl === null)) {
           return NextResponse.json(
             {
               error:
@@ -1201,13 +1268,19 @@ export async function POST(request: NextRequest) {
             { status: 400 },
           );
         }
-        extractedImages = body.imageUrls.map((url, idx) => ({
-          buffer: Buffer.alloc(0),
-          index: idx,
-          fileName: `image_${idx}`,
-          mimeType: "image/jpeg",
-          _url: new URL(url.trim()).href,
-        }));
+        extractedImages = resolvedStorageUrls.flatMap((safeUrl, idx) =>
+          safeUrl === null
+            ? []
+            : [
+                {
+                  buffer: Buffer.alloc(0),
+                  index: idx,
+                  fileName: `image_${idx}`,
+                  mimeType: "image/jpeg",
+                  _url: safeUrl,
+                },
+              ],
+        );
       }
     } else {
       // ═══ FORMDATA PATH: Raw file upload (PDF/CSV/Excel ≤ 4MB) ═══
@@ -1560,6 +1633,7 @@ export async function POST(request: NextRequest) {
           if (!img._url) return img;
           try {
             const r = await fetch(img._url, {
+              redirect: "error",
               signal: AbortSignal.timeout(8_000),
             });
             if (!r.ok) return img;
