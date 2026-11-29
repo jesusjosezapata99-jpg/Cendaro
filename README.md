@@ -673,39 +673,38 @@ erDiagram
 
 ## 🧠 Universal IDP & Hybrid RAG Engine
 
-Cendaro's document intelligence engine ingests any operational or commercial document (**13 types** up to **50 MB**) while minimizing external API calls through cryptographic deduplication, heuristic fast-paths, `100:1` batch embeddings, tenant-scoped `Single-Flight` LRU caching, and confidence-gated reranking.
+Cendaro's document intelligence engine turns raw commercial paperwork (**13 canonical document types** up to **50 MB**) into exact relational line items and grounded trilingual answers (`ES` / `EN` / `ZH`)—holding **zero PostgreSQL connections** during external AI HTTP inference and cutting routine API calls by **60–100%**.
 
-```mermaid
-flowchart TB
-  subgraph INGEST["1 · PRIVATE INGESTION & MULTIMODAL EXTRACTION"]
-    U1["Upload (.pdf, .xlsx, .xls, .csv, .jpg, .png, .webp <= 50MB)<br/>Private Signed URL (workspace-documents) + SHA-256 Dedupe"]
-    U2["Durable PostgreSQL Queue (document_ingestion_job)<br/>FOR UPDATE SKIP LOCKED · 0 Held DB Connections on HTTP"]
-    U3["Multimodal VLM (gemini-3.8-flash) + Excel !merges Unroller<br/>Cell-Anchored Photo Extraction + CNY/VES/EUR to USD FX"]
-  end
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/diagrams/idp-rag-engine-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/diagrams/idp-rag-engine-light.svg" />
+    <img src="docs/assets/diagrams/idp-rag-engine-dark.svg" alt="Cendaro Universal IDP and Dual-Path Hybrid RAG Engine Architecture" width="100%" />
+  </picture>
+</p>
 
-  subgraph INDEX["2 · ZERO-PII CONTEXTUAL & DUAL-PATH INDEXING"]
-    I1["HKDF AES-256-GCM PII Vault (rag_pii_vault)<br/>Scrubs RIF / Tax IDs / IBAN / Cards / FOB Costs Pre-Wire"]
-    I2["Situational Contextualizer (flash-lite on Narrative Docs)<br/>+ 100:1 Batch Embeddings (gemini-embedding-001 · 1536d L2)"]
-    I3[("PostgreSQL 17 Dual Store<br/>1. rag_document_chunks (halfvec HNSW + search_tsv GIN)<br/>2. rag_document_items (Exact Numeric SQL Rows)")]
-  end
+<p align="center">
+  <sub><strong>3-Stage Zero-PII Document Pipeline</strong> — Async non-blocking ingestion (<code>0</code> held DB connections), pre-wire <code>AES-256-GCM</code> PII/FOB tokenization, dual vector + exact-SQL storage, and confidence-gated hybrid <code>RRF (k=60)</code> retrieval across Light &amp; Dark themes.</sub>
+</p>
 
-  subgraph QUERY["3 · ADAPTIVE HYBRID RETRIEVAL & GROUNDED Q&A"]
-    Q1["Tenant-Isolated L1 LRU + Single-Flight Query Cache (MED-01)<br/>+ Pure Quantitative SQL Fast-Path (0 API Calls on Totals)"]
-    Q2["Hybrid Reciprocal Rank Fusion (RRF k=60)<br/>Merges Trilingual Dense Semantics (ES/EN/ZH) + Exact SKU/BL FTS"]
-    Q3["Confidence-Gated Stage-2 Reranker<br/>Clear SKU/Margin Winner -> 0 LLM Calls (<0.2ms)<br/>Ambiguous Tie -> gemini-3.5-flash-lite Listwise"]
-    Q4["Spotlighted Grounded Synthesis + Output DLP<br/>Clickable Citations + Role-Based 0% FOB Cost Leakage"]
-  end
+| Stage & Subsystem                        | Engineering Mechanism                                                                                                                                                                                                                                               | Operational & Cost Guarantee                                                                               | Source & CI Proof                                                                                                                                                                                      |
+| :--------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | :--------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **01 · Multimodal VLM & Excel Engine**   | Routes scanned/hybrid PDFs & photos to `gemini-3.8-flash` (`flash-lite` failover) while spreadsheets run deterministic `!merges` header propagation, `xl/drawings` cell-photo anchoring, `0 ms` cached supplier profiles, and `CNY`/`VES`/`EUR` → `USD` conversion. | Eliminates lost tables on scanned manifests and avoids redundant token spend on repeat supplier layouts.   | [`document-extractor.ts`](packages/api/src/services/ai/document-extractor.ts) · [`xlsx-merges.ts`](packages/validators/src/xlsx-merges.ts)                                                             |
+| **01b · Zero-Hold Durable Queue**        | Private signed uploads (`workspace-documents`) enqueue into `document_ingestion_job` (`FOR UPDATE SKIP LOCKED`) with `SHA-256` content deduplication and `deferRlsTransaction: true`.                                                                               | **0 Supavisor pool connections held** during slow VLM or embedding HTTP round-trips.                       | [`storage-and-queue.ts`](packages/api/src/services/rag/storage-and-queue.ts) · [`trpc.ts`](packages/api/src/trpc.ts)                                                                                   |
+| **02 · Pre-Wire PII & FOB Cost Vault**   | Scrubs SENIAT RIFs, tax IDs, IBANs, payment cards, and confidential FOB unit costs _before_ any external API call, encrypting values in `rag_pii_vault` via per-workspace **HKDF-SHA256 + `AES-256-GCM`** (`12B` IV, `16B` auth tag).                               | **0% cleartext PII or import cost exposure** to LLM providers; supports instant GDPR crypto-shredding.     | [`pii-vault.ts`](packages/api/src/services/rag/pii-vault.ts) · [`pii-detector.ts`](packages/api/src/services/rag/pii-detector.ts)                                                                      |
+| **02b · Dual-Store PostgreSQL Indexing** | Persists `100:1` batched `gemini-embedding-001` (`1536d` L2) chunks into `rag_document_chunks` (`extensions.halfvec(1536)` HNSW + Spanish/`simple` `search_tsv` GIN) alongside exact SQL `numeric` rows in `rag_document_items`.                                    | **50% HNSW index RAM reduction** via `halfvec` while preserving exact cent and unit math in SQL.           | [`ingest.ts`](packages/api/src/services/rag/ingest.ts) · [`embeddings.ts`](packages/api/src/services/rag/embeddings.ts)                                                                                |
+| **03 · Dual-Path SQL + `RRF (k=60)`**    | Quantitative queries execute deterministic `SUM`/`COUNT`/`AVG` + `roundMoney2` over `rag_document_items`; qualitative/code queries fuse dense trilingual semantics (`ES`/`EN`/`ZH`) with exact SKU/BL FTS, gated by a **`< 0.2 ms` deterministic reranker**.        | **`Recall@5 ≥ 0.92`**, **`MRR@10 ≥ 0.85`**, zero LLM arithmetic drift, and **60–100% fewer** API calls.    | [`search.ts`](packages/api/src/services/rag/search.ts) · [`reranker.ts`](packages/api/src/services/rag/reranker.ts) · [`rag-eval-benchmark.test.ts`](packages/api/test/rag/rag-eval-benchmark.test.ts) |
+| **03b · Spotlighted Grounded Synthesis** | Wraps retrieved evidence in random **128-bit nonced `<DATA_BOUNDARY>`** tags, validates `zod/v4` citations, rehydrates vault tokens strictly for `owner`/`admin`/`supervisor`, and scans outputs through barcode-safe DLP into WORM `rag_audit_log`.                | Clickable citations to `/documents` & `/containers` with **0% FOB margin leakage** to non-executive roles. | [`qa.ts`](packages/api/src/services/rag/qa.ts) · [`guardrails.ts`](packages/api/src/services/rag/guardrails.ts) · [`rag.ts`](packages/api/src/routers/rag.ts)                                          |
 
-  U1 --> U2 --> U3 --> I1 --> I2 --> I3
-  I3 --> Q1 --> Q2 --> Q3 --> Q4
-```
+<details>
+<summary><strong>🔬 View Canonical Document Schemas (13 Types) &amp; Structure-Aware Chunking Matrix</strong></summary>
+<br/>
 
-| Capability                             | Engineering Implementation                                                                                                                                                                                                                                                                                  |
-| :------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Hybrid PDF & Scanned Vision**        | Detects image-backed or low-density PDFs and routes raw bytes directly to Gemini VLM multimodal extraction, preventing lost tables on scanned supplier manifests.                                                                                                                                           |
-| **Merged-Header & Photo Excel Engine** | [`xlsx-merges.ts`](packages/validators/src/xlsx-merges.ts) propagates 2-row horizontal banners and vertical group cells, skips helper/instruction tabs (`ES`/`EN`/`ZH`), and maps `xl/drawings` anchors to exact rows.                                                                                      |
-| **True Hybrid Search (`RRF k=60`)**    | Combines `extensions.halfvec(1536)` HNSW cosine search (`50%` index RAM reduction) with weighted Spanish + `simple` `tsvector` GIN full-text search so exact SKUs, container IDs, and Mandarin/English terms rank #1.                                                                                       |
-| **API Call & Token Minimalism**        | Implicit-cache static prompt prefixing ([`gemini-structured.ts`](packages/api/src/services/ai/gemini-structured.ts)), intra-batch text deduplication, `Single-Flight` request coalescing, SQL-first container short-circuiting, and confidence-gated reranking cut routine search API calls by **60–100%**. |
+- **13 Supported Commercial Document Types ([`packages/validators/src/rag.ts`](packages/validators/src/rag.ts))**: `packing_list` · `commercial_invoice` · `fiscal_invoice` · `delivery_note` · `inventory_sheet` · `catalog_sheet` · `bill_of_lading` · `customs_declaration` · `purchase_invoice` · `payment_proof` · `contract` · `price_list` · `general_document`.
+- **6 Structure-Aware Chunk Topologies**: `document_summary` · `row_group` · `customs_logistics` · `payment_terms` · `clause_section` · `table_segment`—preserving parent invoice/container headers across paginated manifests so row chunks never lose shipper, incoterm, or currency context.
+- **API & Token Minimalism ([`gemini-structured.ts`](packages/api/src/services/ai/gemini-structured.ts))**: Combines static-prefix prompt caching, intra-batch SHA text deduplication, tenant-keyed `Single-Flight` LRU request coalescing (`MED-01`), SQL-first container short-circuiting, and confidence-gated Stage-2 reranking (`flash-lite` listwise invoked strictly on narrow score ties).
+
+</details>
 
 <p align="right"><a href="#top">↑ Back to top</a></p>
 
@@ -739,44 +738,42 @@ flowchart LR
 
 ## 🔐 Security
 
-Cendaro implements an **8-Layer Defense-in-Depth Security Architecture** spanning edge authentication, database isolation, cryptographic auditability, and zero-cleartext-PII AI guardrails.
+Cendaro enforces an **8-Layer Zero-Trust & Defense-in-Depth Security Architecture** organized across four hardened perimeters—combining mandatory admin MFA, AST-verified RBAC, PostgreSQL `FORCE ROW LEVEL SECURITY`, append-only cryptographic ledgers, and pre-wire AI data loss prevention.
 
-```mermaid
-flowchart TB
-  subgraph L1["LAYER 1 · AUTHENTICATION & BOT DEFENSE"]
-    S1["Supabase SSR Cookie Auth · Constant-Time Login · Cloudflare Turnstile CAPTCHA<br/>Enforceable TOTP MFA (AAL2) for Owner & Admin Roles"]
-  end
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/diagrams/security-architecture-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/diagrams/security-architecture-light.svg" />
+    <img src="docs/assets/diagrams/security-architecture-dark.svg" alt="Cendaro 8-Layer Enterprise and Zero-PII AI Defense-in-Depth Security Model" width="100%" />
+  </picture>
+</p>
 
-  subgraph L2["LAYER 2 · DECLARATIVE RBAC & HORIZONTAL SCOPING"]
-    S2["tRPC Authz Builders (meta.authz Test-Enforced) · 6 Roles × 20 Modules (352 Grants)<br/>WorkspaceModule Plan Gating · Vendor Row Scoping · Marketing Cost/Debt Redaction"]
-  end
+<p align="center">
+  <sub><strong>4-Tier · 8-Layer Defense-in-Depth Posture</strong> — Every request traverses edge JWKS + <code>AAL2</code> MFA, AST-enforced <code>meta.authz</code> RBAC, tenant-scoped <code>FORCE RLS</code>, and <code>SHA-256</code> WORM audit chains before touching commercial ledgers or AI inference.</sub>
+</p>
 
-  subgraph L3["LAYER 3 · MULTI-TENANT & TRANSACTION ISOLATION"]
-    S3["PostgreSQL ENABLE + FORCE ROW LEVEL SECURITY · SET LOCAL app.workspace_id<br/>Read-Only Tx Wrapper (SET TRANSACTION READ ONLY) · Compound Tenant FKs"]
-  end
+|  Layer   | Security Controls & Cryptographic Primitives                                                                                                                                                                                               | Threat Vector Neutralized                                                                   | Enforcement & CI Verification                                                                                                                                        |
+| :------: | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **`L1`** | **SSR Cookie Auth, Bot Defense & Enforced MFA** — `HttpOnly` `SameSite=Lax` sessions, local JWKS verification, constant-time login responses, Cloudflare Turnstile CAPTCHA, and mandatory **TOTP MFA (`aal2`)** for `owner` & `admin`.     | Credential stuffing, username timing oracles, and privileged account takeover.              | [`proxy.ts`](apps/erp/src/proxy.ts) · [`mfa-enforcement.ts`](packages/api/src/services/mfa-enforcement.ts)                                                           |
+| **`L2`** | **Declarative RBAC & Horizontal Scoping** — 5 typed `meta.authz` builders across **6 roles × 20 modules (`352` grants)**; roles read strictly from `workspace_member` (never mutable `user_metadata`), plus vendor & cost scoping.         | Vertical privilege escalation, client `user_metadata` forgery, and horizontal BOLA leaks.   | [`procedure-authz-coverage.test.ts`](packages/api/src/__tests__/procedure-authz-coverage.test.ts) · [`role-matrix-audit.mjs`](scripts/checks/role-matrix-audit.mjs)  |
+| **`L3`** | **PostgreSQL `FORCE RLS` & Read-Only Isolation** — `ENABLE + FORCE ROW LEVEL SECURITY` bound via InitPlan `app.workspace_id`, `SET LOCAL ROLE app_user`, `SET TRANSACTION READ ONLY` (`SQLSTATE 25006`), and single-writer DB triggers.    | Cross-tenant SQL leakage, accidental writes in read routes, and IEEE-754 float drift.       | [`trpc.ts`](packages/api/src/trpc.ts) · [`schema.ts`](packages/db/src/schema.ts)                                                                                     |
+| **`L4`** | **Cryptographic WORM Ledgers & Key Vaults** — Append-only `audit_log` & `rag_audit_log` serialized via `pg_advisory_xact_lock` (`prev_hash` + `SHA-256`), daily **RFC 6962** Merkle notarization, WORM consent (`42501`), & `AES-256-GCM`. | Silent database record tampering, audit history deletion, and cross-tenant key reuse.       | [`audit-router.ts`](packages/api/src/modules/audit-router.ts) · [`pii-vault.ts`](packages/api/src/services/rag/pii-vault.ts)                                         |
+| **`L5`** | **AI Guardrails, Spotlighting & Output DLP** — Pre-wire PII/FOB tokenization, UTF-8 `NFKC` + **Plane-14 steganography stripping**, random **128-bit nonced `<DATA_BOUNDARY>`** tags, `ES`/`EN` injection classifier, DLP, and `MED-01`.    | Indirect prompt injection (`OWASP LLM01`), PII/FOB exfiltration (`LLM02`), and cache leaks. | [`guardrails.ts`](packages/api/src/services/rag/guardrails.ts) · [`rag-redteam.test.ts`](packages/api/test/rag/rag-redteam.test.ts)                                  |
+| **`L6`** | **Persistent Dual-Vector Rate Limiting** — PostgreSQL-backed sliding windows (`rate_limit_bucket` & `rate_limit_lockout`): `5/60s` per IP + `10/15m` per account, **15-minute hard lockout** after 8 failures, and 4-rule AI quotas.       | Distributed brute-force attacks, serverless cold-start limiter bypass, and quota abuse.     | [`SECURITY.md`](SECURITY.md) · [`schema.ts`](packages/db/src/schema.ts)                                                                                              |
+| **`L7`** | **Transport, Nonced CSP & Upload Hardening** — `HSTS preload`, per-request **CSP `'nonce-…' 'strict-dynamic'`**, `X-Frame-Options: DENY`, CSRF `Origin` checks, strict redirect allowlist, SSRF-proof URLs, and `10 MB` / zip-bomb caps.   | Reflected/stored XSS, CSRF, SSRF storage probing, open redirects, and archive DoS.          | [`csp.mjs`](apps/erp/csp.mjs) · [`proxy.ts`](apps/erp/src/proxy.ts)                                                                                                  |
+| **`L8`** | **Session Lifecycle & Supply-Chain Gate** — Dual-layer **30-minute idle auto-logout** (Edge cookie + DB `user_session_activity`), SHA-pinned GitHub Actions, **24-hour npm release quarantine** (`minimumReleaseAge: 1440`), & `CodeQL`.   | Unattended POS/office session hijacking and compromised upstream npm/CI dependencies.       | [`session-activity.ts`](packages/api/src/services/session-activity.ts) · [`pnpm-workspace.yaml`](pnpm-workspace.yaml) · [`codeql.yml`](.github/workflows/codeql.yml) |
 
-  subgraph L4["LAYER 4 · CRYPTOGRAPHIC WORM LEDGERS & VAULTS"]
-    S4["SHA-256 Hash-Chained Audit Log · RFC 6962 Daily Merkle Notarization<br/>Immutable WORM Consent Ledger · AES-256-GCM Integration & HKDF PII Vaults"]
-  end
+<details>
+<summary><strong>🛡️ View Role Data-Redaction Boundaries, CI Governance &amp; Vulnerability Disclosure SLA</strong></summary>
+<br/>
 
-  subgraph L5["LAYER 5 · AI GUARDRAILS, SPOTLIGHTING & DLP"]
-    S5["Pre-Wire PII/FOB Scrubbing · 128-Bit Nonced Delimiter Spotlighting<br/>Multilingual Prompt-Injection Detector · Output DLP · Tenant Cache Isolation (MED-01)"]
-  end
+- **Strict Role Data-Redaction Boundaries**:
+  - `owner` / `admin`: Full workspace governance, WORM audit chain verification, and mandatory TOTP MFA (`aal2`).
+  - `supervisor`: Operational approvals and authorized vault rehydration without tenant-destructive settings access.
+  - `employee` / `vendor` / `marketing`: **0% visibility into confidential import/FOB costs or gross margins** across tRPC responses, RAG chunks, and Copilot answers; `vendor` queries are row-scoped strictly to assigned portfolios via [`vendor-scope.ts`](packages/api/src/modules/vendor-scope.ts), and `marketing` receives sanitized `creditGate` states without raw AR debt balances.
+- **Continuous CI Governance & Responsible Disclosure**: Enforced on every push via SHA-pinned workflows ([`ci.yml`](.github/workflows/ci.yml) & [`codeql.yml`](.github/workflows/codeql.yml)), `ecc-agentshield` SOC2/ISO scanning, and our Safe-Harbor vulnerability disclosure program in [`SECURITY.md`](SECURITY.md) (`< 48h` acknowledgment SLA · `< 72h` triage).
 
-  subgraph L6["LAYER 6 · PERSISTENT RATE LIMITING & LOCKOUT"]
-    S6["PostgreSQL-Backed Dual-Vector Rate Limiter (Per-IP + Per-Account)<br/>15-Minute Hard Lockout after 8 Failed Login Attempts · AI Quota Buckets"]
-  end
-
-  subgraph L7["LAYER 7 · TRANSPORT, STORAGE & ORIGIN HARDENING"]
-    S7["HSTS Preload · CSP + X-Frame-Options: DENY · CSRF Origin Checks<br/>SSRF-Proof Storage URL Validator · Zip-Bomb Guards · Strict Redirect Allowlist"]
-  end
-
-  subgraph L8["LAYER 8 · SESSION LIFECYCLE & CI SUPPLY CHAIN"]
-    S8["30-Minute Idle Auto-Logout · Pinned GitHub Actions SHAs<br/>CodeQL + AgentShield SARIF Gate + 24h pnpm Release Quarantine"]
-  end
-
-  L1 --> L2 --> L3 --> L4 --> L5 --> L6 --> L7 --> L8
-```
+</details>
 
 <p align="right"><a href="#top">↑ Back to top</a></p>
 
