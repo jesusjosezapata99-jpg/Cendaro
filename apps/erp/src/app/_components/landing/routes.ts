@@ -18,4 +18,7 @@ export const MARKETING_ROUTES: readonly MarketingRoute[] = [
   { path: "/funciones/ventas-y-pos", priority: 0.7 },
   { path: "/funciones/canales", priority: 0.7 },
   { path: "/funciones/seguridad-y-control", priority: 0.7 },
+  { path: "/contacto", priority: 0.8 },
+  { path: "/privacidad", priority: 0.4 },
+  { path: "/terminos", priority: 0.4 },
 ];

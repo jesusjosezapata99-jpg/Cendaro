@@ -13,6 +13,7 @@ import { SheetBody, SheetFooter, SheetModal } from "~/components/sheet-modal";
 import { Skeleton } from "~/components/skeleton";
 import { useBcvRate } from "~/hooks/use-bcv-rate";
 import { formatDualCurrency } from "~/lib/format-currency";
+import { getStatus } from "~/lib/status";
 import { useTRPC } from "~/trpc/client";
 
 interface CustomerDetailSheetProps {
@@ -45,6 +46,13 @@ export function CustomerDetailSheet({
     ),
   );
 
+  const { data: dossier } = useQuery(
+    trpc.sales.customer360ById.queryOptions(
+      { id: customerId },
+      { enabled: open && Boolean(customerId) },
+    ),
+  );
+
   const typeCfg = useMemo((): { label: string; tone: StatusTone } => {
     if (!customer) return { label: "Cliente", tone: "neutral" };
     return (
@@ -60,6 +68,16 @@ export function CustomerDetailSheet({
     return formatDualCurrency(Number(customer.creditLimit ?? 0), bcv.rate);
   }, [customer, bcv.rate]);
 
+  const intel = dossier?.intelligence ?? null;
+  const dualNetLtv = useMemo(
+    () => formatDualCurrency(intel?.netLtvUsd ?? 0, bcv.rate),
+    [intel?.netLtvUsd, bcv.rate],
+  );
+  const dualAov = useMemo(
+    () => formatDualCurrency(intel?.aovUsd ?? 0, bcv.rate),
+    [intel?.aovUsd, bcv.rate],
+  );
+
   const initials = customer
     ? customer.name
         .split(" ")
@@ -69,12 +87,17 @@ export function CustomerDetailSheet({
         .toUpperCase()
     : "";
 
+  const rfmStatus = intel ? getStatus("rfmTier", intel.rfmTier) : null;
+  const creditGateStatus = intel
+    ? getStatus("creditGate", intel.creditGate)
+    : null;
+
   return (
     <SheetModal
       open={open}
       onClose={onClose}
       title={customer ? customer.name : "Detalle de Cliente"}
-      description="Perfil y resumen comercial del cliente"
+      description="Expediente rápido 360°, facturas emitidas y productos comprados"
       maxWidth="sm:max-w-xl md:max-w-2xl"
     >
       {isLoading ? (
@@ -110,6 +133,16 @@ export function CustomerDetailSheet({
                       {customer.name}
                     </h3>
                     <StatusPill tone={typeCfg.tone}>{typeCfg.label}</StatusPill>
+                    {rfmStatus && (
+                      <StatusPill tone={rfmStatus.tone}>
+                        {rfmStatus.label}
+                      </StatusPill>
+                    )}
+                    {creditGateStatus && (
+                      <StatusPill tone={creditGateStatus.tone}>
+                        {creditGateStatus.label}
+                      </StatusPill>
+                    )}
                   </div>
                   <p className="text-muted-foreground mt-1 font-mono text-xs">
                     {customer.identification
@@ -124,16 +157,73 @@ export function CustomerDetailSheet({
                 </div>
               </div>
 
+              {/* 360 KPI Strip */}
+              {intel && (
+                <div className="grid grid-cols-3 gap-2.5">
+                  <div className="border-border bg-card border p-3">
+                    <span className="text-muted-foreground block text-[10px] font-medium tracking-wider uppercase">
+                      LTV Neto
+                    </span>
+                    <span className="text-foreground mt-1 block font-mono text-sm font-medium tabular-nums">
+                      {dualNetLtv.usd}
+                    </span>
+                    <span className="text-muted-foreground block font-mono text-[10px] tabular-nums">
+                      {dualNetLtv.bs}
+                    </span>
+                  </div>
+                  <div className="border-border bg-card border p-3">
+                    <span className="text-muted-foreground block text-[10px] font-medium tracking-wider uppercase">
+                      Compras / Fact.
+                    </span>
+                    <span className="text-foreground mt-1 block font-mono text-sm font-medium tabular-nums">
+                      {intel.completedOrdersCount} / {intel.invoicedCount}
+                    </span>
+                    <span className="text-muted-foreground block font-mono text-[10px]">
+                      {intel.daysSinceLastOrder !== null
+                        ? `Última hace ${intel.daysSinceLastOrder}d`
+                        : "Sin órdenes"}
+                    </span>
+                  </div>
+                  <div className="border-border bg-card border p-3">
+                    <span className="text-muted-foreground block text-[10px] font-medium tracking-wider uppercase">
+                      Ticket Promedio
+                    </span>
+                    <span className="text-foreground mt-1 block font-mono text-sm font-medium tabular-nums">
+                      {dualAov.usd}
+                    </span>
+                    <span className="text-muted-foreground block font-mono text-[10px]">
+                      RFM {intel.rfmRecency}-{intel.rfmFrequency}-
+                      {intel.rfmMonetary}
+                    </span>
+                  </div>
+                </div>
+              )}
+
               {/* Contact Information */}
               <div className="border-border bg-card divide-border/60 divide-y border text-xs">
                 {customer.phone && (
                   <div className="flex items-center justify-between p-3">
-                    <span className="text-muted-foreground">Teléfono</span>
+                    <span className="text-muted-foreground">
+                      Teléfono Principal
+                    </span>
                     <a
                       href={`tel:${customer.phone}`}
                       className="text-foreground hover:text-primary font-mono font-medium transition-colors"
                     >
                       {customer.phone}
+                    </a>
+                  </div>
+                )}
+                {dossier?.customer.phone2 && (
+                  <div className="flex items-center justify-between p-3">
+                    <span className="text-muted-foreground">
+                      Teléfono Secundario
+                    </span>
+                    <a
+                      href={`tel:${dossier.customer.phone2}`}
+                      className="text-foreground hover:text-primary font-mono font-medium transition-colors"
+                    >
+                      {dossier.customer.phone2}
                     </a>
                   </div>
                 )}
@@ -150,6 +240,16 @@ export function CustomerDetailSheet({
                     </a>
                   </div>
                 )}
+                {dossier?.customer.assignedVendorName && (
+                  <div className="flex items-center justify-between p-3">
+                    <span className="text-muted-foreground">
+                      Vendedor Asignado
+                    </span>
+                    <span className="text-foreground font-medium">
+                      {dossier.customer.assignedVendorName}
+                    </span>
+                  </div>
+                )}
                 {customer.address && (
                   <div className="p-3">
                     <span className="text-muted-foreground mb-1 block">
@@ -159,6 +259,80 @@ export function CustomerDetailSheet({
                   </div>
                 )}
               </div>
+
+              {/* Top Purchased Products */}
+              {dossier && dossier.purchasedProducts.length > 0 && (
+                <div className="border-border bg-card space-y-2 border p-4 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground text-[10px] font-medium tracking-wider uppercase">
+                      Productos Más Comprados
+                    </span>
+                    <span className="text-muted-foreground font-mono text-[10px]">
+                      {dossier.purchasedProducts.length} SKUs históricos
+                    </span>
+                  </div>
+                  <div className="divide-border/50 divide-y">
+                    {dossier.purchasedProducts.slice(0, 4).map((prod) => (
+                      <div
+                        key={prod.productId}
+                        className="flex items-center justify-between py-2"
+                      >
+                        <div className="min-w-0 flex-1 pr-2">
+                          <p className="text-foreground truncate font-medium">
+                            {prod.name}
+                          </p>
+                          <p className="text-muted-foreground font-mono text-[10px]">
+                            {prod.sku} · {prod.totalUnits} un. en{" "}
+                            {prod.ordersCount} compra(s)
+                          </p>
+                        </div>
+                        <div className="text-right">
+                          <span className="text-foreground block font-mono font-medium tabular-nums">
+                            ${prod.totalRevenueUsd.toFixed(2)}
+                          </span>
+                          {prod.replenishment?.isDueForReorder && (
+                            <StatusPill tone="warning">
+                              Recompra{" "}
+                              {Math.round(prod.replenishment.depletionPct)}%
+                            </StatusPill>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Recent Invoices */}
+              {dossier && dossier.invoices.length > 0 && (
+                <div className="border-border bg-card space-y-2 border p-4 text-xs">
+                  <span className="text-muted-foreground block text-[10px] font-medium tracking-wider uppercase">
+                    Últimas Facturas ({dossier.invoices.length})
+                  </span>
+                  <div className="divide-border/50 divide-y">
+                    {dossier.invoices.slice(0, 3).map((inv) => (
+                      <div
+                        key={inv.id}
+                        className="flex items-center justify-between py-1.5 font-mono"
+                      >
+                        <div>
+                          <span className="text-foreground font-medium">
+                            {inv.invoiceNumber}
+                          </span>
+                          {inv.fiscalNumber && (
+                            <span className="text-muted-foreground ml-1.5 text-[10px]">
+                              SENIAT #{inv.fiscalNumber}
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-foreground tabular-nums">
+                          ${Number(inv.total).toFixed(2)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* Commercial & Credit info */}
               <div className="border-border bg-card space-y-2 border p-4 text-xs">
@@ -197,7 +371,7 @@ export function CustomerDetailSheet({
               <Button asChild className="min-h-11 text-xs">
                 <Link href={`/customers/${customer.id}`} onClick={onClose}>
                   <Icons.OpenInNew className="size-4" />
-                  Abrir Cliente Completo
+                  Abrir Expediente 360° Completo
                 </Link>
               </Button>
             </div>

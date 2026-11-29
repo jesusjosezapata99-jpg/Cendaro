@@ -6,6 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 
 import { Icons } from "@cendaro/ui/icons";
 
+import { useWorkspace } from "~/hooks/use-workspace";
 import { useTRPC } from "~/trpc/client";
 
 function daysRemaining(target: Date): number {
@@ -21,7 +22,12 @@ function daysRemaining(target: Date): number {
  */
 export function MfaBanner() {
   const trpc = useTRPC();
-  const { data: status } = useQuery(trpc.users.mfaStatus.queryOptions());
+  const { isReady, workspaceId } = useWorkspace();
+  const { data: status } = useQuery(
+    trpc.users.mfaStatus.queryOptions(undefined, {
+      enabled: isReady && Boolean(workspaceId),
+    }),
+  );
   const [dismissed, setDismissed] = useState(false);
 
   if (!status || status.enrolled) return null;

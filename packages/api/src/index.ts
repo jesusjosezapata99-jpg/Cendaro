@@ -83,5 +83,94 @@ export type {
   OutputDlpResult,
   SpotlightDelimiter,
 } from "./services/rag/guardrails";
+export {
+  analyzeProductImagesWithGemini,
+  compileTabularRowsDeterministically,
+  convertImportAmountToUsd,
+  extractItemsFromDocumentWithGemini,
+  generateStructuredJson,
+  inferTabularSchema,
+  isGenerativeAiConfigured,
+  lookupSavedTemplateProfile,
+  resolveCurrencyConversionFactor,
+  resolveWorkspaceImportRates,
+  translateAndCategorizeImportItems,
+} from "./services/ai";
+export type {
+  ExtractDocumentItemsParams,
+  ExtractDocumentItemsResult,
+  VisionImageAnalysisItem,
+  WorkspaceImportExchangeRates,
+} from "./services/ai";
+export {
+  createWorkspaceDocumentUploadUrl,
+  downloadWorkspaceDocumentBuffer,
+  enqueueDocumentIngestionJob,
+  listWorkspaceIngestionJobs,
+  processIngestionJobBatch,
+  WORKSPACE_DOCUMENTS_BUCKET,
+} from "./services/rag/storage-and-queue";
+export {
+  matchImportedItemsToCatalog,
+  syncWorkspaceProductEmbeddings,
+} from "./services/rag/product-matcher";
+export type { MatchableImportCandidate } from "./services/rag/product-matcher";
+export {
+  buildLeadOwnerNotificationEmail,
+  buildLeadProspectAckEmail,
+  buildSupabaseAuthEmail,
+  dispatchTransactionalEmail,
+  escapeHtml,
+  isTransactionalEmailConfigured,
+} from "./services/email/mailer";
+export type {
+  DispatchEmailParams,
+  DispatchEmailResult,
+  EmailDeliveryMode,
+  EmailProviderConfig,
+  SupabaseEmailActionType,
+} from "./services/email/mailer";
+export {
+  verifyStandardWebhookSignature,
+  WEBHOOK_TOLERANCE_SECONDS,
+} from "./services/email/standard-webhook";
+export type {
+  StandardWebhookHeaders,
+  WebhookVerificationResult,
+} from "./services/email/standard-webhook";
+export {
+  buildWorkspaceSlugBase,
+  hashClientIpForLead,
+  provisionInitialStarterWorkspace,
+  recordCommercialLead,
+  resolveOrProvisionCallbackWorkspace,
+  savePendingOnboardingMetadata,
+} from "./services/onboarding";
+export type {
+  ProvisionStarterWorkspaceParams,
+  ProvisionStarterWorkspaceResult,
+  RecordCommercialLeadParams,
+  RecordCommercialLeadResult,
+} from "./services/onboarding";
+export {
+  isFounderSuperAdmin,
+  parseSuperAdminEmails,
+} from "./modules/platform-admin";
+export {
+  acceptSignedWorkspaceInviteInDb,
+  createSignedWorkspaceInviteToken,
+  DEFAULT_INVITE_TTL_SECONDS,
+  INVITE_ALLOWED_ROLES,
+  verifySignedWorkspaceInviteToken,
+} from "./services/invite-token";
+export type {
+  CreatedInviteToken,
+  CreateInviteTokenInput,
+  InviteAllowedRole,
+  RedeemWorkspaceInviteParams,
+  RedeemWorkspaceInviteResult,
+  VerifyInviteTokenResult,
+  WorkspaceInviteClaims,
+} from "./services/invite-token";
 
 export const createCaller = createCallerFactory(appRouter);

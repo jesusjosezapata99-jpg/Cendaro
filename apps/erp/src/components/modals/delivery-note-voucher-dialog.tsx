@@ -98,12 +98,6 @@ export function DeliveryNoteVoucherDialog({
   const totalItemsCount =
     order?.items.reduce((acc, item) => acc + item.quantity, 0) ?? 0;
 
-  const handlePrint = () => {
-    if (typeof window !== "undefined") {
-      window.print();
-    }
-  };
-
   const handleAdvanceStatus = () => {
     if (!order) return;
     if (order.status === "confirmed" || order.status === "prepared") {
@@ -389,13 +383,14 @@ export function DeliveryNoteVoucherDialog({
                     : "Confirmar Entrega"}
                 </Button>
               )}
-              <Button
-                variant="outline"
-                onClick={handlePrint}
-                className="min-h-10 text-xs"
-              >
-                <Icons.LocalShipping className="size-4" />
-                Imprimir Guía
+              <Button variant="outline" asChild className="min-h-10 text-xs">
+                <Link
+                  href={`/print/delivery-note/${order.id}`}
+                  onClick={onClose}
+                >
+                  <Icons.LocalShipping className="size-4" />
+                  Imprimir Guía
+                </Link>
               </Button>
               <Button variant="outline" asChild className="min-h-10 text-xs">
                 <Link href={`/orders/${order.id}`}>

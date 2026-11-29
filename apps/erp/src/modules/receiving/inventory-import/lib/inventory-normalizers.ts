@@ -109,6 +109,31 @@ export function normalizePresentacion(
   return { value: parsed, isValid: true, raw };
 }
 
+/**
+ * Normalize a signed integer delta for `adjust` mode (e.g. `"+15"`, `"-8"`, `"0"`).
+ */
+export function normalizeSignedDelta(
+  value: string | number | null | undefined,
+): NormalizedInteger {
+  const raw = String(value ?? "").trim();
+  if (raw === "") {
+    return { value: 0, isValid: true, raw };
+  }
+  if (!/^[+-]?\d+(?:\.\d+)?$/.test(raw)) {
+    return { value: NaN, isValid: false, raw };
+  }
+  const parsed = Number.parseInt(raw, 10);
+  if (Number.isNaN(parsed)) {
+    return { value: NaN, isValid: false, raw };
+  }
+  const floatParsed = Number.parseFloat(raw);
+  let warning: string | undefined;
+  if (!Number.isNaN(floatParsed) && floatParsed !== parsed) {
+    warning = `Valor truncado de ${raw} a entero: ${parsed}`;
+  }
+  return { value: parsed, isValid: true, warning, raw };
+}
+
 // ── Internal Helper ───────────────────────────────
 
 function normalizePositiveInteger(raw: string): NormalizedInteger {

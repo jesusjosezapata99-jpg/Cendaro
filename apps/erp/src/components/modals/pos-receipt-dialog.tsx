@@ -12,6 +12,7 @@ import { formatDualCurrency } from "~/lib/format-currency";
 export interface PosReceiptData {
   orderId: string;
   orderNumber: string;
+  invoiceNumber?: string | null;
   customerName: string;
   customerIdentification?: string;
   items: CartLine[];
@@ -94,14 +95,18 @@ export function PosReceiptDialog({
       open={open}
       onClose={handleFinish}
       title="Comprobante de Venta — Ticket POS"
-      description={`Orden ${receipt.orderNumber} procesada con éxito.`}
+      description={
+        receipt.invoiceNumber
+          ? `Factura ${receipt.invoiceNumber} · Orden ${receipt.orderNumber}`
+          : `Orden ${receipt.orderNumber} procesada con éxito.`
+      }
       className="max-w-md"
     >
       <div className="space-y-4">
         {/* Thermal Slip Simulation Container */}
         <div
           id="pos-thermal-slip"
-          className="border-border bg-card text-foreground border p-5 shadow-xs"
+          className="border-border bg-card text-foreground border p-5"
         >
           {/* Slip Header */}
           <div className="space-y-1 text-center">
@@ -118,8 +123,16 @@ export function PosReceiptDialog({
               Fecha: {formattedDate} · {formattedTime}
             </div>
             <div className="border-border/60 my-2 border-t border-dashed" />
+            {receipt.invoiceNumber && (
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-muted-foreground">Factura Interna:</span>
+                <span className="text-foreground font-mono font-medium">
+                  {receipt.invoiceNumber}
+                </span>
+              </div>
+            )}
             <div className="flex items-center justify-between text-xs">
-              <span className="text-muted-foreground">Ticket / Factura:</span>
+              <span className="text-muted-foreground">Orden / Ticket:</span>
               <span className="text-foreground font-mono font-medium">
                 {receipt.orderNumber}
               </span>
@@ -202,7 +215,7 @@ export function PosReceiptDialog({
               </span>
             </div>
             {receipt.discount > 0 && (
-              <div className="flex justify-between text-emerald-500">
+              <div className="text-status-success-fg flex justify-between">
                 <span>Descuento Aplicado:</span>
                 <span className="font-mono tabular-nums">
                   -{dualDiscount.usd}
@@ -246,7 +259,7 @@ export function PosReceiptDialog({
             ))}
 
             {receipt.changeUsd > 0.001 && (
-              <div className="flex justify-between pt-1 font-mono text-emerald-600 dark:text-emerald-400">
+              <div className="text-status-success-fg flex justify-between pt-1 font-mono">
                 <span className="font-medium">Vuelto / Cambio:</span>
                 <span className="font-medium tabular-nums">
                   ${receipt.changeUsd.toFixed(2)} (Bs{" "}
@@ -266,7 +279,7 @@ export function PosReceiptDialog({
               ¡Gracias por su preferencia!
             </p>
             <p className="text-muted-foreground text-[10px]">
-              Comprobante no fiscal para control interno y despacho
+              Comprobante interno registrado en expediente 360° del cliente
             </p>
           </div>
         </div>

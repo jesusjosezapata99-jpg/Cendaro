@@ -165,30 +165,44 @@ export default function OrderDetailPage() {
             {order.orderNumber}
           </span>
         </div>
-        <RoleGuard allow={["owner", "admin", "supervisor"]}>
-          <div className="flex items-center gap-2">
-            {order.status !== "draft" && order.status !== "cancelled" ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" size="sm" asChild className="gap-2">
+            <Link href={`/print/order/${order.id}?format=pos80`}>
+              <Icons.Receipt className="size-4" />
+              Ticket 80mm
+            </Link>
+          </Button>
+          <Button variant="outline" size="sm" asChild className="gap-2">
+            <Link href={`/print/order/${order.id}?format=letter`}>
+              <Icons.ReceiptLong className="size-4" />
+              Imprimir Carta
+            </Link>
+          </Button>
+          <RoleGuard allow={["owner", "admin", "supervisor"]}>
+            <div className="flex items-center gap-2">
+              {order.status !== "draft" && order.status !== "cancelled" ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setShowCreditNoteForm((v) => !v)}
+                  className="gap-2"
+                >
+                  <Icons.Description className="size-4" />
+                  Emitir Nota de Crédito
+                </Button>
+              ) : null}
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => setShowCreditNoteForm((v) => !v)}
+                onClick={() => setShowStatusDialog(true)}
                 className="gap-2"
               >
-                <Icons.Description className="size-4" />
-                Emitir Nota de Crédito
+                <Icons.Sync className="size-4" />
+                Cambiar estado
               </Button>
-            ) : null}
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setShowStatusDialog(true)}
-              className="gap-2"
-            >
-              <Icons.Sync className="size-4" />
-              Cambiar estado
-            </Button>
-          </div>
-        </RoleGuard>
+            </div>
+          </RoleGuard>
+        </div>
       </div>
 
       {showCreditNoteForm ? (

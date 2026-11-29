@@ -1,53 +1,83 @@
 "use client";
 
 /**
- * WorkspaceAutoResolver — Resolves workspace on first login / cache clear.
- *
- * Must be rendered INSIDE both <TRPCProvider> and <WorkspaceProvider>.
- * When no workspace is stored (first login, cache clear, new device),
- * fetches the user's workspace list and auto-selects the first one.
- * Renders children only when a workspace is resolved (isReady = true).
+ * WorkspaceAutoResolver — Resolves workspace on first login / cache clear,
+ * evicts stale workspace IDs from previous sessions, and surfaces
+ * zero-workspace state so `<WorkspaceGate>` renders onboarding instead of an
+ * infinite spinner.
  */
-import { useEffect, useRef } from "react";
+import { createContext, useContext, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import { isValidUuid, useWorkspace } from "~/hooks/use-workspace";
 import { useTRPC } from "~/trpc/client";
+
+interface WorkspaceResolutionState {
+  hasNoWorkspaces: boolean;
+  isCheckingMemberships: boolean;
+}
+
+const ResolutionCtx = createContext<WorkspaceResolutionState>({
+  hasNoWorkspaces: false,
+  isCheckingMemberships: false,
+});
+
+export function useWorkspaceResolution(): WorkspaceResolutionState {
+  return useContext(ResolutionCtx);
+}
 
 export function WorkspaceAutoResolver({
   children,
 }: {
   children: React.ReactNode;
 }) {
-  const { switchWorkspace, isReady } = useWorkspace();
+  const { workspaceId, switchWorkspace, clearWorkspace, isReady } =
+    useWorkspace();
   const trpc = useTRPC();
-  const didResolve = useRef(false);
 
-  // Only fetch workspaces when we DON'T have one stored
-  const { data: workspaces } = useQuery(
+  const { data: workspaces, isLoading } = useQuery(
     trpc.workspace.list.queryOptions(undefined, {
-      enabled: !isReady && !didResolve.current,
-      staleTime: Infinity,
-      retry: 2,
+      staleTime: 60_000,
+      retry: 1,
     }),
   );
 
   useEffect(() => {
-    // Already resolved or already have a workspace — skip
-    if (isReady || didResolve.current) return;
+    if (!workspaces) return;
 
-    if (workspaces && workspaces.length > 0) {
-      // Pick the first active workspace with a valid UUID
-      const first = workspaces.find((w) => isValidUuid(w.id));
+    const validWorkspaces = workspaces.filter((w) => isValidUuid(w.id));
+
+    if (validWorkspaces.length === 0) {
+      if (isReady || workspaceId) {
+        clearWorkspace();
+      }
+      return;
+    }
+
+    // If no workspace is selected OR the stored UUID does not belong to this user, pick the first valid one
+    const currentIsMember =
+      Boolean(workspaceId) && validWorkspaces.some((w) => w.id === workspaceId);
+
+    if (!currentIsMember) {
+      const first = validWorkspaces[0];
       if (first) {
-        didResolve.current = true;
         switchWorkspace(first.id);
       }
     }
-  }, [workspaces, isReady, switchWorkspace]);
+  }, [workspaces, workspaceId, isReady, switchWorkspace, clearWorkspace]);
 
-  // Resolution happens via useEffect — always render children immediately.
-  // The shell (rail + header) renders without waiting for workspace.
-  // Only workspace-scoped content in AppShell gates on isReady.
-  return <>{children}</>;
+  const hasNoWorkspaces =
+    Array.isArray(workspaces) &&
+    workspaces.filter((w) => isValidUuid(w.id)).length === 0;
+
+  return (
+    <ResolutionCtx.Provider
+      value={{
+        hasNoWorkspaces,
+        isCheckingMemberships: isLoading && !isReady,
+      }}
+    >
+      {children}
+    </ResolutionCtx.Provider>
+  );
 }

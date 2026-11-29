@@ -22,8 +22,10 @@ import {
   alertTypeEnum,
   CashClosure,
   Container,
+  Customer,
   ExchangeRate,
   Payment,
+  Product,
   SalesOrder,
   SystemAlert,
 } from "@cendaro/db/schema";
@@ -333,29 +335,21 @@ async function computeOverview(
 ) {
   const range = periodToRange(period);
 
-  const [
-    sales,
-    grossProfit,
-    receivables,
-    lowStock,
-    pendingDispatch,
-    rate,
-    topProducts,
-    lastClosure,
-    containersInTransit,
-  ] = await Promise.all([
-    computeSales(ctx, range),
-    canViewGrossProfit(role)
-      ? computeGrossProfit(ctx, range)
-      : Promise.resolve(null),
-    canViewReceivables(role) ? computeReceivables(ctx) : Promise.resolve(null),
-    computeLowStock(ctx),
-    computePendingDispatch(ctx),
-    computeRate(ctx),
-    computeTopProducts(ctx, range),
-    computeLastClosure(ctx),
-    computeContainersInTransit(ctx),
-  ]);
+  // Execute sequentially on the single RLS-bound pg.PoolClient (`ctx.db`)
+  // so `pg` never receives overlapping `client.query()` calls (`pg@9` compatibility).
+  const sales = await computeSales(ctx, range);
+  const grossProfit = canViewGrossProfit(role)
+    ? await computeGrossProfit(ctx, range)
+    : null;
+  const receivables = canViewReceivables(role)
+    ? await computeReceivables(ctx)
+    : null;
+  const lowStock = await computeLowStock(ctx);
+  const pendingDispatch = await computePendingDispatch(ctx);
+  const rate = await computeRate(ctx);
+  const topProducts = await computeTopProducts(ctx, range);
+  const lastClosure = await computeLastClosure(ctx);
+  const containersInTransit = await computeContainersInTransit(ctx);
 
   return {
     sales,
@@ -373,40 +367,40 @@ async function computeOverview(
 export type DashboardOverview = Awaited<ReturnType<typeof computeOverview>>;
 
 async function computeSalesSummary(ctx: Context) {
-  const [[orderStats], [paymentStats], [arStats]] = await Promise.all([
-    ctx.db
-      .select({
-        totalOrders: count(SalesOrder.id),
-        totalRevenue: sum(SalesOrder.total),
-        totalPaid: sum(SalesOrder.totalPaid),
-      })
-      .from(SalesOrder)
-      .where(
-        and(
-          eq(SalesOrder.workspaceId, ctx.workspace.workspaceId),
-          notInArray(SalesOrder.status, [...EXCLUDED_ORDER_STATUSES]),
-        ),
+  const [orderStats] = await ctx.db
+    .select({
+      totalOrders: count(SalesOrder.id),
+      totalRevenue: sum(SalesOrder.total),
+      totalPaid: sum(SalesOrder.totalPaid),
+    })
+    .from(SalesOrder)
+    .where(
+      and(
+        eq(SalesOrder.workspaceId, ctx.workspace.workspaceId),
+        notInArray(SalesOrder.status, [...EXCLUDED_ORDER_STATUSES]),
       ),
-    ctx.db
-      .select({
-        totalPayments: count(Payment.id),
-        totalCollected: sum(Payment.amount),
-      })
-      .from(Payment)
-      .where(eq(Payment.workspaceId, ctx.workspace.workspaceId)),
-    ctx.db
-      .select({
-        totalAR: count(AccountReceivable.id),
-        totalDebt: sum(AccountReceivable.balance),
-      })
-      .from(AccountReceivable)
-      .where(
-        and(
-          eq(AccountReceivable.workspaceId, ctx.workspace.workspaceId),
-          inArray(AccountReceivable.status, ["pending", "partial"]),
-        ),
+    );
+
+  const [paymentStats] = await ctx.db
+    .select({
+      totalPayments: count(Payment.id),
+      totalCollected: sum(Payment.amount),
+    })
+    .from(Payment)
+    .where(eq(Payment.workspaceId, ctx.workspace.workspaceId));
+
+  const [arStats] = await ctx.db
+    .select({
+      totalAR: count(AccountReceivable.id),
+      totalDebt: sum(AccountReceivable.balance),
+    })
+    .from(AccountReceivable)
+    .where(
+      and(
+        eq(AccountReceivable.workspaceId, ctx.workspace.workspaceId),
+        inArray(AccountReceivable.status, ["pending", "partial"]),
       ),
-  ]);
+    );
 
   return {
     orders: {
@@ -599,4 +593,68 @@ export const dashboardRouter = createTRPCRouter({
 
       return result;
     }),
+
+  /**
+   * Real-time Day-1 workspace activation progress for the `/dashboard`
+   * "Primeros Pasos" checklist. Strictly sequential `await` queries inside RLS.
+   */
+  onboardingProgress: wsReadPermissionProcedure("dashboard", "read").query(
+    async ({ ctx }) => {
+      const wsId = ctx.workspace.workspaceId;
+
+      const [latestBcv] = await ctx.db
+        .select({ rate: ExchangeRate.rate })
+        .from(ExchangeRate)
+        .where(
+          and(
+            eq(ExchangeRate.workspaceId, wsId),
+            eq(ExchangeRate.rateType, "bcv"),
+          ),
+        )
+        .orderBy(desc(ExchangeRate.createdAt))
+        .limit(1);
+
+      const [prodRow] = await ctx.db
+        .select({ total: count(Product.id) })
+        .from(Product)
+        .where(eq(Product.workspaceId, wsId));
+
+      const [custRow] = await ctx.db
+        .select({ total: count(Customer.id) })
+        .from(Customer)
+        .where(eq(Customer.workspaceId, wsId));
+
+      const [ordRow] = await ctx.db
+        .select({ total: count(SalesOrder.id) })
+        .from(SalesOrder)
+        .where(
+          and(
+            eq(SalesOrder.workspaceId, wsId),
+            notInArray(SalesOrder.status, ["cancelled"]),
+          ),
+        );
+
+      const bcvRate = Number(latestBcv?.rate ?? 0);
+      const hasActiveRate = bcvRate > 0;
+      const productCount = Number(prodRow?.total ?? 0);
+      const customerCount = Number(custRow?.total ?? 0);
+      const orderCount = Number(ordRow?.total ?? 0);
+
+      const completedCount =
+        (hasActiveRate ? 1 : 0) +
+        (productCount > 0 ? 1 : 0) +
+        (customerCount > 0 ? 1 : 0) +
+        (orderCount > 0 ? 1 : 0);
+
+      return {
+        hasActiveRate,
+        bcvRate,
+        productCount,
+        customerCount,
+        orderCount,
+        completedCount,
+        totalSteps: 4,
+      };
+    },
+  ),
 });

@@ -2,6 +2,7 @@
 
 import type { ColumnDef } from "@tanstack/react-table";
 import { useMemo, useState } from "react";
+import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
@@ -224,10 +225,20 @@ export default function CashClosureClient() {
           const closure = row.original;
           if (closure.status === "reviewed") {
             return (
-              <div className="text-right">
+              <div className="flex items-center justify-end gap-2">
                 <span className="font-mono text-xs text-emerald-500 tabular-nums">
                   Aprobado
                 </span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  asChild
+                  className="border-border h-7 px-2 text-xs"
+                >
+                  <Link href={`/print/cash-closure/${closure.id}`}>
+                    Acta PDF
+                  </Link>
+                </Button>
               </div>
             );
           }

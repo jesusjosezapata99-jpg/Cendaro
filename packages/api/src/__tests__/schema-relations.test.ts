@@ -7,6 +7,7 @@ import * as schema from "@cendaro/db/schema";
 const STANDALONE_INFRA_TABLES = new Set([
   "RateLimitBucket",
   "RateLimitLockout",
+  "EmailOutbox",
 ]);
 
 describe("Database Schema & Migration Integrity (DCG-F1)", () => {

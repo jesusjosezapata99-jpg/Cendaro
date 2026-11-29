@@ -14,8 +14,10 @@
  * Convention: All tables use snake_case via Drizzle `casing` option.
  * All IDs are UUIDv4. All timestamps are `timestamptz`.
  */
+import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import { relations, sql } from "drizzle-orm";
 import {
+  bigint,
   customType,
   foreignKey,
   index,
@@ -24,6 +26,7 @@ import {
   pgRole,
   pgTable,
   primaryKey,
+  smallint,
   unique,
   vector,
 } from "drizzle-orm/pg-core";
@@ -63,11 +66,13 @@ export const erpModuleEnum = pgEnum("erp_module", [
   "catalog",
   "inventory",
   "containers",
+  "documents",
   "pricing",
   "rates",
   "pos",
   "orders",
   "customers",
+  "campaigns",
   "vendors",
   "payments",
   "cash_closure",
@@ -444,6 +449,13 @@ export interface UiPreferences {
     order: DashboardWidgetId[];
     hidden: DashboardWidgetId[];
   };
+  pendingOnboarding?: {
+    companyName: string;
+    rif?: string | null;
+    phone?: string | null;
+    requestedAt: string;
+  } | null;
+  onboardingChecklistDismissed?: boolean;
 }
 
 /**
@@ -969,6 +981,7 @@ export const Supplier = pgTable(
   }),
   (table) => [
     // FK covering indexes (migration 007)
+    unique("uq_supplier_id_ws").on(table.id, table.workspaceId),
     index("idx_supplier_workspace_id").on(table.workspaceId),
     index("idx_supplier_name").on(table.name),
     index("idx_supplier_status").on(table.status),
@@ -1013,6 +1026,7 @@ export const Product = pgTable(
       .$onUpdateFn(() => sql`now()`),
   }),
   (table) => [
+    unique("uq_product_id_ws").on(table.id, table.workspaceId),
     unique("uq_product_sku").on(table.workspaceId, table.sku),
     index("idx_product_barcode").on(table.barcode),
     index("idx_product_ws_barcode").on(table.workspaceId, table.barcode),
@@ -1922,6 +1936,7 @@ export const Customer = pgTable(
     // One customer per person per workspace (migration 014, replaces 013's
     // uq_customer_workspace_identification): a cédula and the personal RIF
     // built from it collide. NULL identifications stay allowed.
+    unique("uq_customer_id_ws").on(table.id, table.workspaceId),
     unique("uq_customer_workspace_person_key").on(
       table.workspaceId,
       table.personKey,
@@ -1975,6 +1990,9 @@ export const SalesOrder = pgTable(
       .default(sql`current_setting('app.workspace_id')::uuid`),
     orderNumber: t.varchar({ length: 32 }).notNull(),
     customerId: t.uuid().references(() => Customer.id),
+    campaignId: t.uuid().references((): AnyPgColumn => MarketingCampaign.id, {
+      onDelete: "set null",
+    }),
     channel: salesChannelEnum().notNull().default("store"),
     status: orderStatusEnum().notNull().default("pending"),
     subtotal: t
@@ -2007,6 +2025,12 @@ export const SalesOrder = pgTable(
     index("idx_sales_order_created_by").on(table.createdBy),
     unique("uq_order_number").on(table.workspaceId, table.orderNumber),
     index("idx_order_customer").on(table.customerId),
+    index("idx_sales_order_campaign_id").on(table.campaignId),
+    index("idx_sales_order_ws_customer_created").on(
+      table.workspaceId,
+      table.customerId,
+      table.createdAt,
+    ),
     index("idx_order_channel").on(table.channel),
     index("idx_order_status").on(table.status),
     index("idx_order_created").on(table.createdAt),
@@ -2213,6 +2237,9 @@ export const Quote = pgTable(
       .default(sql`current_setting('app.workspace_id')::uuid`),
     quoteNumber: t.varchar({ length: 32 }).notNull(),
     customerId: t.uuid().references(() => Customer.id),
+    campaignId: t.uuid().references((): AnyPgColumn => MarketingCampaign.id, {
+      onDelete: "set null",
+    }),
     status: quoteStatusEnum().notNull().default("draft"),
     channel: salesChannelEnum().notNull().default("store"),
     subtotal: t
@@ -2240,6 +2267,7 @@ export const Quote = pgTable(
     index("idx_quote_created_by").on(table.createdBy),
     unique("uq_quote_number").on(table.workspaceId, table.quoteNumber),
     index("idx_quote_customer").on(table.customerId),
+    index("idx_quote_campaign_id").on(table.campaignId),
     index("idx_quote_status").on(table.status),
 
     workspacePolicy("quote"),
@@ -2387,6 +2415,11 @@ export const InternalInvoice = pgTable(
     unique("uq_invoice_number").on(table.workspaceId, table.invoiceNumber),
     index("idx_inv_order").on(table.orderId),
     index("idx_inv_customer").on(table.customerId),
+    index("idx_internal_invoice_ws_customer_issued").on(
+      table.workspaceId,
+      table.customerId,
+      table.issuedAt,
+    ),
     index("idx_inv_status").on(table.status),
 
     workspacePolicy("internal_invoice"),
@@ -4221,6 +4254,15 @@ export const ragDocumentTypeEnum = pgEnum("rag_document_type", [
   "commercial_invoice",
   "fiscal_invoice",
   "delivery_note",
+  "inventory_sheet",
+  "catalog_sheet",
+  "bill_of_lading",
+  "customs_declaration",
+  "purchase_invoice",
+  "payment_proof",
+  "contract",
+  "price_list",
+  "general_document",
 ]);
 
 export const ragDocumentStatusEnum = pgEnum("rag_document_status", [
@@ -4247,6 +4289,18 @@ export const ragDocuments = pgTable(
     title: t.varchar({ length: 256 }).notNull(),
     fileUrl: t.text(),
     fileName: t.varchar({ length: 256 }),
+    fileSha256: t.varchar({ length: 64 }),
+    mimeType: t.varchar({ length: 128 }),
+    fileSizeBytes: bigint("file_size_bytes", { mode: "number" }),
+    pageCount: t.integer(),
+    sourceModule: t.varchar({ length: 64 }),
+    sourceEntityId: t.uuid(),
+    embeddingModel: t
+      .varchar({ length: 64 })
+      .notNull()
+      .default("gemini-embedding-001:1536"),
+    allowedRoles: t.text().array(),
+    restrictedVendorId: t.uuid(),
     status: ragDocumentStatusEnum().notNull().default("pending"),
     metadata: t.jsonb().notNull().default({}),
     tokenCount: t.integer().notNull().default(0),
@@ -4269,12 +4323,28 @@ export const ragDocuments = pgTable(
     index("idx_rag_documents_type").on(table.documentType),
     index("idx_rag_documents_status").on(table.status),
     index("idx_rag_documents_created_by").on(table.createdBy),
+    index("idx_rag_documents_ws_vendor").on(
+      table.workspaceId,
+      table.restrictedVendorId,
+    ),
     workspacePolicy("rag_documents"),
   ],
 ).enableRLS();
 
+export const tsvector = customType<{ data: string; driverData: string }>({
+  dataType() {
+    return "tsvector";
+  },
+});
+
+const RAG_CHUNK_SEARCH_TSV_SQL =
+  "setweight(to_tsvector('simple', coalesce(section_title, '')), 'A') || setweight(to_tsvector('spanish', coalesce(content, '')), 'B') || setweight(to_tsvector('simple', coalesce(content, '')), 'C')";
+
+const PRODUCT_EMBEDDING_SEARCH_TSV_SQL =
+  "setweight(to_tsvector('spanish', coalesce(search_document, '')), 'A') || setweight(to_tsvector('simple', coalesce(search_document, '')), 'B')";
+
 /**
- * Hierarchical chunks and vector embeddings (1536 dims) for semantic retrieval.
+ * Hierarchical chunks and vector embeddings (1536 dims) for semantic + lexical retrieval.
  */
 export const ragDocumentChunks = pgTable(
   "rag_document_chunks",
@@ -4286,12 +4356,29 @@ export const ragDocumentChunks = pgTable(
       .notNull()
       .references(() => Workspace.id)
       .default(sql`current_setting('app.workspace_id', true)::uuid`),
+    parentChunkId: t
+      .uuid()
+      .references((): AnyPgColumn => ragDocumentChunks.id, {
+        onDelete: "cascade",
+      }),
+    pageNumber: t.integer(),
+    sectionTitle: t.varchar({ length: 256 }),
+    allowedRoles: t.text().array(),
+    restrictedVendorId: t.uuid(),
+    embeddingModel: t
+      .varchar({ length: 64 })
+      .notNull()
+      .default("gemini-embedding-001:1536"),
     chunkIndex: t.integer().notNull(),
     chunkType: t.varchar({ length: 64 }).notNull().default("document_summary"),
     content: t.text().notNull(),
     metadata: t.jsonb().notNull().default({}),
     tokenCount: t.integer(),
     embedding: vector("embedding", { dimensions: 1536 }).notNull(),
+    /** Generated full-text tsvector (migration 040); never written by the app. */
+    searchTsv: tsvector("search_tsv").generatedAlwaysAs(
+      sql.raw(RAG_CHUNK_SEARCH_TSV_SQL),
+    ),
     createdAt: t
       .timestamp({ mode: "date", withTimezone: true })
       .defaultNow()
@@ -4314,6 +4401,11 @@ export const ragDocumentChunks = pgTable(
     ),
     index("idx_rag_document_chunks_workspace_id").on(table.workspaceId),
     index("idx_rag_document_chunks_document_id").on(table.documentId),
+    index("idx_rag_document_chunks_parent_id").on(table.parentChunkId),
+    index("idx_rag_document_chunks_ws_vendor").on(
+      table.workspaceId,
+      table.restrictedVendorId,
+    ),
     index("idx_rag_document_chunks_metadata").using("gin", table.metadata),
     index("idx_rag_document_chunks_embedding")
       .using("hnsw", table.embedding.op("vector_cosine_ops"))
@@ -4482,6 +4574,141 @@ export const ragAuditLogRelations = relations(ragAuditLog, ({ one }) => ({
   }),
 }));
 
+/**
+ * Learned per-workspace / per-supplier spreadsheet header & transformation profiles
+ * enabling 0-ms Zero-Template imports on recurring supplier formats (migration 037).
+ */
+export const ImportTemplateProfile = pgTable(
+  "import_template_profile",
+  (t) => ({
+    id: t.uuid().notNull().primaryKey().defaultRandom(),
+    workspaceId: t
+      .uuid()
+      .notNull()
+      .references(() => Workspace.id, { onDelete: "cascade" })
+      .default(sql`current_setting('app.workspace_id', true)::uuid`),
+    supplierId: t.uuid(),
+    targetDomain: t.varchar({ length: 32 }).notNull(),
+    profileName: t.varchar({ length: 128 }).notNull(),
+    headerFingerprint: t.varchar({ length: 64 }).notNull(),
+    sampleHeaders: t.jsonb().notNull().default([]),
+    columnMapping: t.jsonb().notNull().default({}),
+    transformRules: t.jsonb().notNull().default({}),
+    hitCount: t.integer().notNull().default(1),
+    createdBy: t.uuid().references(() => UserProfile.id, {
+      onDelete: "set null",
+    }),
+    createdAt: t
+      .timestamp({ mode: "date", withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: t
+      .timestamp({ mode: "date", withTimezone: true })
+      .defaultNow()
+      .$onUpdateFn(() => sql`now()`)
+      .notNull(),
+  }),
+  (table) => [
+    foreignKey({
+      columns: [table.supplierId, table.workspaceId],
+      foreignColumns: [Supplier.id, Supplier.workspaceId],
+      name: "import_template_profile_supplier_ws_fkey",
+    }),
+    unique("uq_import_template_profile_fingerprint").on(
+      table.workspaceId,
+      table.targetDomain,
+      table.headerFingerprint,
+    ),
+    index("idx_import_template_profile_workspace_id").on(table.workspaceId),
+    index("idx_import_template_profile_supplier_ws").on(
+      table.supplierId,
+      table.workspaceId,
+    ),
+    index("idx_import_template_profile_created_by").on(table.createdBy),
+    workspacePolicy("import_template_profile"),
+  ],
+).enableRLS();
+
+export const importTemplateProfileRelations = relations(
+  ImportTemplateProfile,
+  ({ one }) => ({
+    workspace: one(Workspace, {
+      fields: [ImportTemplateProfile.workspaceId],
+      references: [Workspace.id],
+    }),
+    supplier: one(Supplier, {
+      fields: [ImportTemplateProfile.supplierId],
+      references: [Supplier.id],
+    }),
+    author: one(UserProfile, {
+      fields: [ImportTemplateProfile.createdBy],
+      references: [UserProfile.id],
+    }),
+  }),
+);
+
+/**
+ * 1:1 multi-tenant cosine-normalized 1536-dim semantic vector index for catalog products
+ * with content_hash delta tracking and HNSW cosine similarity indexing (migration 038).
+ */
+export const ProductEmbedding = pgTable(
+  "product_embedding",
+  (t) => ({
+    productId: t.uuid().notNull().primaryKey(),
+    workspaceId: t
+      .uuid()
+      .notNull()
+      .references(() => Workspace.id, { onDelete: "cascade" })
+      .default(sql`current_setting('app.workspace_id', true)::uuid`),
+    contentHash: t.varchar({ length: 64 }).notNull(),
+    searchDocument: t.text().notNull(),
+    embeddingModel: t
+      .varchar({ length: 64 })
+      .notNull()
+      .default("gemini-embedding-001:1536"),
+    embedding: vector("embedding", { dimensions: 1536 }).notNull(),
+    /** Generated full-text tsvector (migration 040); never written by the app. */
+    searchTsv: tsvector("search_tsv").generatedAlwaysAs(
+      sql.raw(PRODUCT_EMBEDDING_SEARCH_TSV_SQL),
+    ),
+    updatedAt: t
+      .timestamp({ mode: "date", withTimezone: true })
+      .defaultNow()
+      .$onUpdateFn(() => sql`now()`)
+      .notNull(),
+  }),
+  (table) => [
+    foreignKey({
+      columns: [table.productId, table.workspaceId],
+      foreignColumns: [Product.id, Product.workspaceId],
+      name: "product_embedding_prod_ws_fkey",
+    }).onDelete("cascade"),
+    index("idx_product_embedding_prod_ws").on(
+      table.productId,
+      table.workspaceId,
+    ),
+    index("idx_product_embedding_workspace_id").on(table.workspaceId),
+    index("idx_product_embedding_hnsw")
+      .using("hnsw", table.embedding.op("vector_cosine_ops"))
+      .with({ m: 16, ef_construction: 64 }),
+    workspacePolicy("product_embedding"),
+  ],
+).enableRLS();
+
+export const productEmbeddingRelations = relations(
+  ProductEmbedding,
+  ({ one }) => ({
+    product: one(Product, {
+      fields: [ProductEmbedding.productId],
+      references: [Product.id],
+    }),
+    workspace: one(Workspace, {
+      fields: [ProductEmbedding.workspaceId],
+      references: [Workspace.id],
+    }),
+  }),
+);
+
 export type RagDocumentSelect = typeof ragDocuments.$inferSelect;
 export type RagDocumentInsert = typeof ragDocuments.$inferInsert;
 export type RagDocumentChunkSelect = typeof ragDocumentChunks.$inferSelect;
@@ -4490,3 +4717,948 @@ export type RagPiiVaultSelect = typeof ragPiiVault.$inferSelect;
 export type RagPiiVaultInsert = typeof ragPiiVault.$inferInsert;
 export type RagAuditLogSelect = typeof ragAuditLog.$inferSelect;
 export type RagAuditLogInsert = typeof ragAuditLog.$inferInsert;
+export type ImportTemplateProfileSelect =
+  typeof ImportTemplateProfile.$inferSelect;
+export type ImportTemplateProfileInsert =
+  typeof ImportTemplateProfile.$inferInsert;
+export type ProductEmbeddingSelect = typeof ProductEmbedding.$inferSelect;
+export type ProductEmbeddingInsert = typeof ProductEmbedding.$inferInsert;
+
+// ╔════════════════════════════════════════════════════════════════╗
+// ║ PUBLIC ONBOARDING, COMMERCIAL LEADS & EMAIL OUTBOX (mig. 039) ║
+// ╚════════════════════════════════════════════════════════════════╝
+
+export const leadStatusEnum = pgEnum("lead_status", [
+  "new",
+  "contacted",
+  "qualified",
+  "converted",
+  "archived",
+]);
+
+export const leadIntentEnum = pgEnum("lead_intent", [
+  "diagnosis",
+  "plan_starter",
+  "plan_pro",
+  "plan_enterprise",
+  "workspace_upgrade",
+  "general",
+]);
+
+export const emailOutboxStatusEnum = pgEnum("email_outbox_status", [
+  "queued_no_provider",
+  "sent",
+  "failed",
+]);
+
+/**
+ * Commercial inbound inquiries from `/contacto` and in-app Starter -> Pro /
+ * Enterprise upgrade requests. RLS enabled with NO `app_user` policy
+ * (default-deny for tenant transactions): only `postgres` and `service_role`
+ * read or write leads, so the founder reviews them directly in Supabase Studio
+ * while tenants can never read external commercial leads.
+ */
+export const CommercialLead = pgTable(
+  "commercial_lead",
+  (t) => ({
+    id: t.uuid().notNull().primaryKey().defaultRandom(),
+    status: leadStatusEnum().notNull().default("new"),
+    intent: leadIntentEnum().notNull().default("diagnosis"),
+    fullName: t.varchar({ length: 160 }).notNull(),
+    email: t.varchar({ length: 256 }).notNull(),
+    phone: t.varchar({ length: 40 }),
+    companyName: t.varchar({ length: 256 }).notNull(),
+    rif: t.varchar({ length: 32 }),
+    teamSize: t.varchar({ length: 32 }),
+    approxSkus: t.varchar({ length: 32 }),
+    currentTools: t.varchar({ length: 128 }),
+    message: t.text(),
+    sourcePath: t.varchar({ length: 256 }),
+    sourceContext: t.varchar({ length: 128 }),
+    utmSource: t.varchar({ length: 128 }),
+    utmMedium: t.varchar({ length: 128 }),
+    utmCampaign: t.varchar({ length: 128 }),
+    workspaceId: t.uuid().references(() => Workspace.id, {
+      onDelete: "set null",
+    }),
+    userId: t.uuid().references(() => UserProfile.id, {
+      onDelete: "set null",
+    }),
+    ipHash: t.varchar({ length: 64 }),
+    emailDeliveryStatus: emailOutboxStatusEnum()
+      .notNull()
+      .default("queued_no_provider"),
+    ownerNotes: t.text(),
+    createdAt: t
+      .timestamp({ mode: "date", withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: t
+      .timestamp({ mode: "date", withTimezone: true })
+      .defaultNow()
+      .$onUpdateFn(() => sql`now()`)
+      .notNull(),
+  }),
+  (table) => [
+    index("idx_commercial_lead_status_created").on(
+      table.status,
+      table.createdAt,
+    ),
+    index("idx_commercial_lead_workspace_id").on(table.workspaceId),
+    index("idx_commercial_lead_user_id").on(table.userId),
+    index("idx_commercial_lead_email").on(table.email),
+  ],
+).enableRLS();
+
+/**
+ * Transactional outbound email ledger for Resend REST dispatch + zero-config
+ * `queued_no_provider` mode before corporate email DNS/keys are configured.
+ * Auth OTP tokens are never stored in `payloadMeta`. RLS enabled with no
+ * `app_user` policy (infrastructure table).
+ */
+export const EmailOutbox = pgTable(
+  "email_outbox",
+  (t) => ({
+    id: t.uuid().notNull().primaryKey().defaultRandom(),
+    category: t.varchar({ length: 64 }).notNull(),
+    recipientEmail: t.varchar({ length: 256 }).notNull(),
+    subject: t.varchar({ length: 256 }).notNull(),
+    idempotencyKey: t.varchar({ length: 256 }).notNull(),
+    status: emailOutboxStatusEnum().notNull().default("queued_no_provider"),
+    providerMessageId: t.varchar({ length: 128 }),
+    lastError: t.text(),
+    payloadMeta: t.jsonb().notNull().default({}),
+    createdAt: t
+      .timestamp({ mode: "date", withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    sentAt: t.timestamp({ mode: "date", withTimezone: true }),
+  }),
+  (table) => [
+    unique("uq_email_outbox_idempotency_key").on(table.idempotencyKey),
+    index("idx_email_outbox_status_created").on(table.status, table.createdAt),
+    index("idx_email_outbox_recipient").on(table.recipientEmail),
+  ],
+).enableRLS();
+
+export const commercialLeadRelations = relations(CommercialLead, ({ one }) => ({
+  workspace: one(Workspace, {
+    fields: [CommercialLead.workspaceId],
+    references: [Workspace.id],
+  }),
+  user: one(UserProfile, {
+    fields: [CommercialLead.userId],
+    references: [UserProfile.id],
+  }),
+}));
+
+export type CommercialLeadSelect = typeof CommercialLead.$inferSelect;
+export type CommercialLeadInsert = typeof CommercialLead.$inferInsert;
+export type EmailOutboxSelect = typeof EmailOutbox.$inferSelect;
+export type EmailOutboxInsert = typeof EmailOutbox.$inferInsert;
+
+// ╔════════════════════════════════════════════════════════════════════════╗
+// ║ UNIVERSAL IDP, DUAL-PATH RAG ITEMS, DURABLE QUEUE & CUSTOMER 360° CRM  ║
+// ║ (migrations 040–043)                                                   ║
+// ╚════════════════════════════════════════════════════════════════════════╝
+
+export const ragDocumentItems = pgTable(
+  "rag_document_items",
+  (t) => ({
+    id: t.uuid().notNull().primaryKey().defaultRandom(),
+    documentId: t.uuid().notNull(),
+    workspaceId: t
+      .uuid()
+      .notNull()
+      .references(() => Workspace.id, { onDelete: "cascade" })
+      .default(sql`current_setting('app.workspace_id', true)::uuid`),
+    lineNumber: t.integer().notNull(),
+    pageNumber: t.integer(),
+    sku: t.varchar({ length: 64 }),
+    barcode: t.varchar({ length: 128 }),
+    description: t.varchar({ length: 512 }).notNull(),
+    descriptionEs: t.varchar({ length: 512 }),
+    quantity: t
+      .numeric({ precision: 14, scale: 4, mode: "number" })
+      .notNull()
+      .default(0),
+    uom: t.varchar({ length: 32 }),
+    bultos: t.integer(),
+    unidPerCaja: t.numeric({ precision: 14, scale: 4, mode: "number" }),
+    unitPriceOriginal: t.numeric({ precision: 14, scale: 4, mode: "number" }),
+    currency: t.varchar({ length: 8 }).notNull().default("USD"),
+    exchangeRateToUsd: t
+      .numeric({ precision: 18, scale: 6, mode: "number" })
+      .notNull()
+      .default(1),
+    unitPriceUsd: t.numeric({ precision: 14, scale: 4, mode: "number" }),
+    lineTotalUsd: t.numeric({ precision: 14, scale: 2, mode: "number" }),
+    weightKg: t.numeric({ precision: 14, scale: 4, mode: "number" }),
+    volumeCbm: t.numeric({ precision: 14, scale: 4, mode: "number" }),
+    hsCode: t.varchar({ length: 32 }),
+    confidence: t
+      .numeric({ precision: 5, scale: 4, mode: "number" })
+      .notNull()
+      .default(0.85),
+    mathVerified: t.boolean().notNull().default(true),
+    createdAt: t
+      .timestamp({ mode: "date", withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  }),
+  (table) => [
+    foreignKey({
+      columns: [table.documentId, table.workspaceId],
+      foreignColumns: [ragDocuments.id, ragDocuments.workspaceId],
+      name: "rag_document_items_doc_ws_fkey",
+    }).onDelete("cascade"),
+    index("idx_rag_document_items_doc_ws").on(
+      table.documentId,
+      table.workspaceId,
+    ),
+    index("idx_rag_document_items_workspace_id").on(table.workspaceId),
+    index("idx_rag_document_items_ws_sku").on(table.workspaceId, table.sku),
+    workspacePolicy("rag_document_items"),
+  ],
+).enableRLS();
+
+export const documentIngestionJob = pgTable(
+  "document_ingestion_job",
+  (t) => ({
+    id: t.uuid().notNull().primaryKey().defaultRandom(),
+    workspaceId: t
+      .uuid()
+      .notNull()
+      .references(() => Workspace.id, { onDelete: "cascade" })
+      .default(sql`current_setting('app.workspace_id', true)::uuid`),
+    documentId: t.uuid(),
+    storagePath: t.text().notNull(),
+    fileName: t.varchar({ length: 256 }).notNull(),
+    mimeType: t.varchar({ length: 128 }).notNull(),
+    fileSizeBytes: bigint("file_size_bytes", { mode: "number" })
+      .notNull()
+      .default(0),
+    fileSha256: t.varchar({ length: 64 }),
+    documentType: ragDocumentTypeEnum().notNull().default("general_document"),
+    sourceModule: t.varchar({ length: 64 }).notNull().default("documents_hub"),
+    sourceEntityId: t.uuid(),
+    status: t.varchar({ length: 24 }).notNull().default("queued"),
+    stage: t.varchar({ length: 64 }).notNull().default("queued"),
+    totalUnits: t.integer().notNull().default(1),
+    processedUnits: t.integer().notNull().default(0),
+    attemptCount: t.integer().notNull().default(0),
+    lockedUntil: t.timestamp({ mode: "date", withTimezone: true }),
+    errorMessage: t.text(),
+    payload: t.jsonb().notNull().default({}),
+    createdBy: t.uuid().references(() => UserProfile.id, {
+      onDelete: "set null",
+    }),
+    createdAt: t
+      .timestamp({ mode: "date", withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: t
+      .timestamp({ mode: "date", withTimezone: true })
+      .defaultNow()
+      .$onUpdateFn(() => sql`now()`)
+      .notNull(),
+  }),
+  (table) => [
+    foreignKey({
+      columns: [table.documentId, table.workspaceId],
+      foreignColumns: [ragDocuments.id, ragDocuments.workspaceId],
+      name: "document_ingestion_job_doc_ws_fkey",
+    }).onDelete("cascade"),
+    index("idx_doc_ingestion_job_workspace_id").on(
+      table.workspaceId,
+      table.createdAt,
+    ),
+    index("idx_doc_ingestion_job_doc_ws").on(
+      table.documentId,
+      table.workspaceId,
+    ),
+    index("idx_doc_ingestion_job_created_by").on(table.createdBy),
+    workspacePolicy("document_ingestion_job"),
+  ],
+).enableRLS();
+
+export const CustomerMarketingProfile = pgTable(
+  "customer_marketing_profile",
+  (t) => ({
+    customerId: t.uuid().notNull().primaryKey(),
+    workspaceId: t
+      .uuid()
+      .notNull()
+      .references(() => Workspace.id, { onDelete: "cascade" })
+      .default(sql`current_setting('app.workspace_id', true)::uuid`),
+    emailConsent: t.boolean().notNull().default(false),
+    emailConsentedAt: t.timestamp({ mode: "date", withTimezone: true }),
+    whatsappConsent: t.boolean().notNull().default(false),
+    whatsappConsentedAt: t.timestamp({ mode: "date", withTimezone: true }),
+    adsMatchConsent: t.boolean().notNull().default(false),
+    adsMatchConsentedAt: t.timestamp({ mode: "date", withTimezone: true }),
+    consentSource: t.varchar({ length: 64 }),
+    preferredChannel: t.varchar({ length: 32 }),
+    acquisitionSource: t.varchar({ length: 64 }),
+    commercialNotes: t.text(),
+    updatedAt: t
+      .timestamp({ mode: "date", withTimezone: true })
+      .defaultNow()
+      .$onUpdateFn(() => sql`now()`)
+      .notNull(),
+  }),
+  (table) => [
+    foreignKey({
+      columns: [table.customerId, table.workspaceId],
+      foreignColumns: [Customer.id, Customer.workspaceId],
+      name: "customer_marketing_profile_cust_ws_fkey",
+    }).onDelete("cascade"),
+    index("idx_customer_marketing_profile_cust_ws").on(
+      table.customerId,
+      table.workspaceId,
+    ),
+    index("idx_customer_marketing_profile_workspace_id").on(table.workspaceId),
+    workspacePolicy("customer_marketing_profile"),
+  ],
+).enableRLS();
+
+export const CustomerConsentEvent = pgTable(
+  "customer_consent_event",
+  (t) => ({
+    id: t.uuid().notNull().primaryKey().defaultRandom(),
+    workspaceId: t
+      .uuid()
+      .notNull()
+      .references(() => Workspace.id, { onDelete: "cascade" })
+      .default(sql`current_setting('app.workspace_id', true)::uuid`),
+    customerId: t.uuid().notNull(),
+    channel: t.varchar({ length: 24 }).notNull(),
+    previousStatus: t.varchar({ length: 24 }),
+    newStatus: t.varchar({ length: 24 }).notNull(),
+    source: t.varchar({ length: 64 }).notNull().default("crm_manual"),
+    legalBasis: t.varchar({ length: 128 }).notNull().default("explicit_opt_in"),
+    actorUserId: t.uuid().references(() => UserProfile.id, {
+      onDelete: "set null",
+    }),
+    createdAt: t
+      .timestamp({ mode: "date", withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  }),
+  (table) => [
+    foreignKey({
+      columns: [table.customerId, table.workspaceId],
+      foreignColumns: [Customer.id, Customer.workspaceId],
+      name: "customer_consent_event_cust_ws_fkey",
+    }).onDelete("cascade"),
+    index("idx_customer_consent_event_cust_ws").on(
+      table.customerId,
+      table.workspaceId,
+      table.createdAt,
+    ),
+    index("idx_customer_consent_event_workspace_id").on(
+      table.workspaceId,
+      table.createdAt,
+    ),
+    index("idx_customer_consent_event_actor").on(table.actorUserId),
+    pgPolicy("customer_consent_event_workspace_select", {
+      as: "permissive",
+      for: "select",
+      to: appUserRole,
+      using: sql`workspace_id = (select current_setting('app.workspace_id', true))::uuid`,
+    }),
+    pgPolicy("customer_consent_event_workspace_insert", {
+      as: "permissive",
+      for: "insert",
+      to: appUserRole,
+      withCheck: sql`workspace_id = (select current_setting('app.workspace_id', true))::uuid`,
+    }),
+  ],
+).enableRLS();
+
+export const MarketingSuppression = pgTable(
+  "marketing_suppression",
+  (t) => ({
+    id: t.uuid().notNull().primaryKey().defaultRandom(),
+    workspaceId: t
+      .uuid()
+      .notNull()
+      .references(() => Workspace.id, { onDelete: "cascade" })
+      .default(sql`current_setting('app.workspace_id', true)::uuid`),
+    channel: t.varchar({ length: 24 }).notNull(),
+    normalizedDestination: t.varchar({ length: 256 }).notNull(),
+    reason: t.varchar({ length: 64 }).notNull().default("manual_suppression"),
+    createdBy: t.uuid().references(() => UserProfile.id, {
+      onDelete: "set null",
+    }),
+    createdAt: t
+      .timestamp({ mode: "date", withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  }),
+  (table) => [
+    unique("uq_marketing_suppression_dest").on(
+      table.workspaceId,
+      table.channel,
+      table.normalizedDestination,
+    ),
+    index("idx_marketing_suppression_workspace_id").on(table.workspaceId),
+    index("idx_marketing_suppression_created_by").on(table.createdBy),
+    workspacePolicy("marketing_suppression"),
+  ],
+).enableRLS();
+
+export const CustomerTag = pgTable(
+  "customer_tag",
+  (t) => ({
+    id: t.uuid().notNull().primaryKey().defaultRandom(),
+    workspaceId: t
+      .uuid()
+      .notNull()
+      .references(() => Workspace.id, { onDelete: "cascade" })
+      .default(sql`current_setting('app.workspace_id', true)::uuid`),
+    name: t.varchar({ length: 64 }).notNull(),
+    slug: t.varchar({ length: 64 }).notNull(),
+    tone: t.varchar({ length: 24 }).notNull().default("neutral"),
+    createdBy: t.uuid().references(() => UserProfile.id, {
+      onDelete: "set null",
+    }),
+    createdAt: t
+      .timestamp({ mode: "date", withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  }),
+  (table) => [
+    unique("uq_customer_tag_id_ws").on(table.id, table.workspaceId),
+    unique("uq_customer_tag_ws_slug").on(table.workspaceId, table.slug),
+    index("idx_customer_tag_workspace_id").on(table.workspaceId),
+    index("idx_customer_tag_created_by").on(table.createdBy),
+    workspacePolicy("customer_tag"),
+  ],
+).enableRLS();
+
+export const CustomerTagAssignment = pgTable(
+  "customer_tag_assignment",
+  (t) => ({
+    id: t.uuid().notNull().primaryKey().defaultRandom(),
+    workspaceId: t
+      .uuid()
+      .notNull()
+      .references(() => Workspace.id, { onDelete: "cascade" })
+      .default(sql`current_setting('app.workspace_id', true)::uuid`),
+    customerId: t.uuid().notNull(),
+    tagId: t.uuid().notNull(),
+    assignedBy: t.uuid().references(() => UserProfile.id, {
+      onDelete: "set null",
+    }),
+    createdAt: t
+      .timestamp({ mode: "date", withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  }),
+  (table) => [
+    unique("uq_customer_tag_assignment").on(
+      table.workspaceId,
+      table.customerId,
+      table.tagId,
+    ),
+    foreignKey({
+      columns: [table.customerId, table.workspaceId],
+      foreignColumns: [Customer.id, Customer.workspaceId],
+      name: "customer_tag_assignment_cust_ws_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.tagId, table.workspaceId],
+      foreignColumns: [CustomerTag.id, CustomerTag.workspaceId],
+      name: "customer_tag_assignment_tag_ws_fkey",
+    }).onDelete("cascade"),
+    index("idx_customer_tag_assignment_cust_ws").on(
+      table.customerId,
+      table.workspaceId,
+    ),
+    index("idx_customer_tag_assignment_tag_ws").on(
+      table.tagId,
+      table.workspaceId,
+    ),
+    index("idx_customer_tag_assignment_workspace_id").on(table.workspaceId),
+    index("idx_customer_tag_assignment_assigned_by").on(table.assignedBy),
+    workspacePolicy("customer_tag_assignment"),
+  ],
+).enableRLS();
+
+export const CustomerIntelligenceSnapshot = pgTable(
+  "customer_intelligence_snapshot",
+  (t) => ({
+    customerId: t.uuid().notNull().primaryKey(),
+    workspaceId: t
+      .uuid()
+      .notNull()
+      .references(() => Workspace.id, { onDelete: "cascade" })
+      .default(sql`current_setting('app.workspace_id', true)::uuid`),
+    cohortClass: t.varchar({ length: 24 }).notNull().default("b2c_retail"),
+    netLtvUsd: t
+      .numeric({ precision: 14, scale: 2, mode: "number" })
+      .notNull()
+      .default(0),
+    aovUsd: t
+      .numeric({ precision: 14, scale: 2, mode: "number" })
+      .notNull()
+      .default(0),
+    completedOrdersCount: t.integer().notNull().default(0),
+    invoicedCount: t.integer().notNull().default(0),
+    firstOrderAt: t.timestamp({ mode: "date", withTimezone: true }),
+    lastOrderAt: t.timestamp({ mode: "date", withTimezone: true }),
+    daysSinceLastOrder: t.integer(),
+    avgInterpurchaseDays: t.numeric({
+      precision: 10,
+      scale: 2,
+      mode: "number",
+    }),
+    rfmRecency: smallint("rfm_recency").notNull().default(1),
+    rfmFrequency: smallint("rfm_frequency").notNull().default(1),
+    rfmMonetary: smallint("rfm_monetary").notNull().default(1),
+    rfmTier: t.varchar({ length: 32 }).notNull().default("hibernating"),
+    creditGate: t
+      .varchar({ length: 32 })
+      .notNull()
+      .default("cash_prepaid_only"),
+    topCategoryIds: t
+      .uuid()
+      .array()
+      .notNull()
+      .default(sql`'{}'::uuid[]`),
+    topBrandIds: t
+      .uuid()
+      .array()
+      .notNull()
+      .default(sql`'{}'::uuid[]`),
+    topProductIds: t
+      .uuid()
+      .array()
+      .notNull()
+      .default(sql`'{}'::uuid[]`),
+    computedAt: t
+      .timestamp({ mode: "date", withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  }),
+  (table) => [
+    foreignKey({
+      columns: [table.customerId, table.workspaceId],
+      foreignColumns: [Customer.id, Customer.workspaceId],
+      name: "customer_intelligence_snapshot_cust_ws_fkey",
+    }).onDelete("cascade"),
+    index("idx_customer_intel_snapshot_cust_ws").on(
+      table.customerId,
+      table.workspaceId,
+    ),
+    index("idx_customer_intel_snapshot_ws_tier").on(
+      table.workspaceId,
+      table.cohortClass,
+      table.rfmTier,
+    ),
+    index("idx_customer_intel_snapshot_ws_ltv").on(
+      table.workspaceId,
+      table.netLtvUsd,
+    ),
+    workspacePolicy("customer_intelligence_snapshot"),
+  ],
+).enableRLS();
+
+export const MarketingSegment = pgTable(
+  "marketing_segment",
+  (t) => ({
+    id: t.uuid().notNull().primaryKey().defaultRandom(),
+    workspaceId: t
+      .uuid()
+      .notNull()
+      .references(() => Workspace.id, { onDelete: "cascade" })
+      .default(sql`current_setting('app.workspace_id', true)::uuid`),
+    name: t.varchar({ length: 128 }).notNull(),
+    description: t.varchar({ length: 512 }),
+    filterDefinition: t.jsonb().notNull().default({}),
+    isSystemPreset: t.boolean().notNull().default(false),
+    cachedMemberCount: t.integer().notNull().default(0),
+    createdBy: t.uuid().references(() => UserProfile.id, {
+      onDelete: "set null",
+    }),
+    createdAt: t
+      .timestamp({ mode: "date", withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: t
+      .timestamp({ mode: "date", withTimezone: true })
+      .defaultNow()
+      .$onUpdateFn(() => sql`now()`)
+      .notNull(),
+  }),
+  (table) => [
+    unique("uq_marketing_segment_id_ws").on(table.id, table.workspaceId),
+    index("idx_marketing_segment_workspace_id").on(
+      table.workspaceId,
+      table.updatedAt,
+    ),
+    index("idx_marketing_segment_created_by").on(table.createdBy),
+    workspacePolicy("marketing_segment"),
+  ],
+).enableRLS();
+
+export const MarketingCampaign = pgTable(
+  "marketing_campaign",
+  (t) => ({
+    id: t.uuid().notNull().primaryKey().defaultRandom(),
+    workspaceId: t
+      .uuid()
+      .notNull()
+      .references(() => Workspace.id, { onDelete: "cascade" })
+      .default(sql`current_setting('app.workspace_id', true)::uuid`),
+    code: t.varchar({ length: 32 }).notNull(),
+    name: t.varchar({ length: 160 }).notNull(),
+    objective: t
+      .varchar({ length: 64 })
+      .notNull()
+      .default("general_commercial"),
+    segmentId: t.uuid(),
+    targetContainerId: t.uuid().references(() => Container.id, {
+      onDelete: "set null",
+    }),
+    filterSnapshot: t.jsonb().notNull().default({}),
+    status: t.varchar({ length: 24 }).notNull().default("active"),
+    memberCount: t.integer().notNull().default(0),
+    attributedOrdersCount: t.integer().notNull().default(0),
+    attributedRevenueUsd: t
+      .numeric({ precision: 14, scale: 2, mode: "number" })
+      .notNull()
+      .default(0),
+    notes: t.text(),
+    createdBy: t.uuid().references(() => UserProfile.id, {
+      onDelete: "set null",
+    }),
+    createdAt: t
+      .timestamp({ mode: "date", withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: t
+      .timestamp({ mode: "date", withTimezone: true })
+      .defaultNow()
+      .$onUpdateFn(() => sql`now()`)
+      .notNull(),
+  }),
+  (table) => [
+    unique("uq_marketing_campaign_id_ws").on(table.id, table.workspaceId),
+    unique("uq_marketing_campaign_ws_code").on(table.workspaceId, table.code),
+    foreignKey({
+      columns: [table.segmentId, table.workspaceId],
+      foreignColumns: [MarketingSegment.id, MarketingSegment.workspaceId],
+      name: "marketing_campaign_segment_ws_fkey",
+    }).onDelete("set null"),
+    index("idx_marketing_campaign_workspace_id").on(
+      table.workspaceId,
+      table.createdAt,
+    ),
+    index("idx_marketing_campaign_segment_ws").on(
+      table.segmentId,
+      table.workspaceId,
+    ),
+    index("idx_marketing_campaign_target_container").on(
+      table.targetContainerId,
+    ),
+    index("idx_marketing_campaign_created_by").on(table.createdBy),
+    workspacePolicy("marketing_campaign"),
+  ],
+).enableRLS();
+
+export const MarketingCampaignMember = pgTable(
+  "marketing_campaign_member",
+  (t) => ({
+    id: t.uuid().notNull().primaryKey().defaultRandom(),
+    workspaceId: t
+      .uuid()
+      .notNull()
+      .references(() => Workspace.id, { onDelete: "cascade" })
+      .default(sql`current_setting('app.workspace_id', true)::uuid`),
+    campaignId: t.uuid().notNull(),
+    customerId: t.uuid().notNull(),
+    actionStatus: t.varchar({ length: 24 }).notNull().default("pending"),
+    assignedVendorId: t.uuid().references(() => UserProfile.id, {
+      onDelete: "set null",
+    }),
+    recommendedProductIds: t
+      .uuid()
+      .array()
+      .notNull()
+      .default(sql`'{}'::uuid[]`),
+    convertedQuoteId: t.uuid().references(() => Quote.id, {
+      onDelete: "set null",
+    }),
+    convertedOrderId: t.uuid().references(() => SalesOrder.id, {
+      onDelete: "set null",
+    }),
+    notes: t.text(),
+    updatedAt: t
+      .timestamp({ mode: "date", withTimezone: true })
+      .defaultNow()
+      .$onUpdateFn(() => sql`now()`)
+      .notNull(),
+  }),
+  (table) => [
+    unique("uq_marketing_campaign_member").on(
+      table.workspaceId,
+      table.campaignId,
+      table.customerId,
+    ),
+    foreignKey({
+      columns: [table.campaignId, table.workspaceId],
+      foreignColumns: [MarketingCampaign.id, MarketingCampaign.workspaceId],
+      name: "marketing_campaign_member_camp_ws_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.customerId, table.workspaceId],
+      foreignColumns: [Customer.id, Customer.workspaceId],
+      name: "marketing_campaign_member_cust_ws_fkey",
+    }).onDelete("cascade"),
+    index("idx_marketing_campaign_member_camp_ws").on(
+      table.campaignId,
+      table.workspaceId,
+    ),
+    index("idx_marketing_campaign_member_cust_ws").on(
+      table.customerId,
+      table.workspaceId,
+    ),
+    index("idx_marketing_campaign_member_workspace_id").on(table.workspaceId),
+    index("idx_marketing_campaign_member_vendor").on(table.assignedVendorId),
+    index("idx_marketing_campaign_member_quote").on(table.convertedQuoteId),
+    index("idx_marketing_campaign_member_order").on(table.convertedOrderId),
+    workspacePolicy("marketing_campaign_member"),
+  ],
+).enableRLS();
+
+export const ragDocumentItemsRelations = relations(
+  ragDocumentItems,
+  ({ one }) => ({
+    document: one(ragDocuments, {
+      fields: [ragDocumentItems.documentId, ragDocumentItems.workspaceId],
+      references: [ragDocuments.id, ragDocuments.workspaceId],
+    }),
+    workspace: one(Workspace, {
+      fields: [ragDocumentItems.workspaceId],
+      references: [Workspace.id],
+    }),
+  }),
+);
+
+export const documentIngestionJobRelations = relations(
+  documentIngestionJob,
+  ({ one }) => ({
+    workspace: one(Workspace, {
+      fields: [documentIngestionJob.workspaceId],
+      references: [Workspace.id],
+    }),
+    document: one(ragDocuments, {
+      fields: [
+        documentIngestionJob.documentId,
+        documentIngestionJob.workspaceId,
+      ],
+      references: [ragDocuments.id, ragDocuments.workspaceId],
+    }),
+    creator: one(UserProfile, {
+      fields: [documentIngestionJob.createdBy],
+      references: [UserProfile.id],
+    }),
+  }),
+);
+
+export const customerMarketingProfileRelations = relations(
+  CustomerMarketingProfile,
+  ({ one }) => ({
+    customer: one(Customer, {
+      fields: [
+        CustomerMarketingProfile.customerId,
+        CustomerMarketingProfile.workspaceId,
+      ],
+      references: [Customer.id, Customer.workspaceId],
+    }),
+    workspace: one(Workspace, {
+      fields: [CustomerMarketingProfile.workspaceId],
+      references: [Workspace.id],
+    }),
+  }),
+);
+
+export const customerConsentEventRelations = relations(
+  CustomerConsentEvent,
+  ({ one }) => ({
+    customer: one(Customer, {
+      fields: [
+        CustomerConsentEvent.customerId,
+        CustomerConsentEvent.workspaceId,
+      ],
+      references: [Customer.id, Customer.workspaceId],
+    }),
+    workspace: one(Workspace, {
+      fields: [CustomerConsentEvent.workspaceId],
+      references: [Workspace.id],
+    }),
+    actor: one(UserProfile, {
+      fields: [CustomerConsentEvent.actorUserId],
+      references: [UserProfile.id],
+    }),
+  }),
+);
+
+export const marketingSuppressionRelations = relations(
+  MarketingSuppression,
+  ({ one }) => ({
+    workspace: one(Workspace, {
+      fields: [MarketingSuppression.workspaceId],
+      references: [Workspace.id],
+    }),
+    creator: one(UserProfile, {
+      fields: [MarketingSuppression.createdBy],
+      references: [UserProfile.id],
+    }),
+  }),
+);
+
+export const customerTagRelations = relations(CustomerTag, ({ one, many }) => ({
+  workspace: one(Workspace, {
+    fields: [CustomerTag.workspaceId],
+    references: [Workspace.id],
+  }),
+  assignments: many(CustomerTagAssignment),
+}));
+
+export const customerTagAssignmentRelations = relations(
+  CustomerTagAssignment,
+  ({ one }) => ({
+    customer: one(Customer, {
+      fields: [
+        CustomerTagAssignment.customerId,
+        CustomerTagAssignment.workspaceId,
+      ],
+      references: [Customer.id, Customer.workspaceId],
+    }),
+    tag: one(CustomerTag, {
+      fields: [CustomerTagAssignment.tagId, CustomerTagAssignment.workspaceId],
+      references: [CustomerTag.id, CustomerTag.workspaceId],
+    }),
+    workspace: one(Workspace, {
+      fields: [CustomerTagAssignment.workspaceId],
+      references: [Workspace.id],
+    }),
+    assignedByUser: one(UserProfile, {
+      fields: [CustomerTagAssignment.assignedBy],
+      references: [UserProfile.id],
+    }),
+  }),
+);
+
+export const customerIntelligenceSnapshotRelations = relations(
+  CustomerIntelligenceSnapshot,
+  ({ one }) => ({
+    customer: one(Customer, {
+      fields: [
+        CustomerIntelligenceSnapshot.customerId,
+        CustomerIntelligenceSnapshot.workspaceId,
+      ],
+      references: [Customer.id, Customer.workspaceId],
+    }),
+    workspace: one(Workspace, {
+      fields: [CustomerIntelligenceSnapshot.workspaceId],
+      references: [Workspace.id],
+    }),
+  }),
+);
+
+export const marketingSegmentRelations = relations(
+  MarketingSegment,
+  ({ one, many }) => ({
+    workspace: one(Workspace, {
+      fields: [MarketingSegment.workspaceId],
+      references: [Workspace.id],
+    }),
+    creator: one(UserProfile, {
+      fields: [MarketingSegment.createdBy],
+      references: [UserProfile.id],
+    }),
+    campaigns: many(MarketingCampaign),
+  }),
+);
+
+export const marketingCampaignRelations = relations(
+  MarketingCampaign,
+  ({ one, many }) => ({
+    workspace: one(Workspace, {
+      fields: [MarketingCampaign.workspaceId],
+      references: [Workspace.id],
+    }),
+    segment: one(MarketingSegment, {
+      fields: [MarketingCampaign.segmentId, MarketingCampaign.workspaceId],
+      references: [MarketingSegment.id, MarketingSegment.workspaceId],
+    }),
+    targetContainer: one(Container, {
+      fields: [MarketingCampaign.targetContainerId],
+      references: [Container.id],
+    }),
+    creator: one(UserProfile, {
+      fields: [MarketingCampaign.createdBy],
+      references: [UserProfile.id],
+    }),
+    members: many(MarketingCampaignMember),
+  }),
+);
+
+export const marketingCampaignMemberRelations = relations(
+  MarketingCampaignMember,
+  ({ one }) => ({
+    workspace: one(Workspace, {
+      fields: [MarketingCampaignMember.workspaceId],
+      references: [Workspace.id],
+    }),
+    campaign: one(MarketingCampaign, {
+      fields: [
+        MarketingCampaignMember.campaignId,
+        MarketingCampaignMember.workspaceId,
+      ],
+      references: [MarketingCampaign.id, MarketingCampaign.workspaceId],
+    }),
+    customer: one(Customer, {
+      fields: [
+        MarketingCampaignMember.customerId,
+        MarketingCampaignMember.workspaceId,
+      ],
+      references: [Customer.id, Customer.workspaceId],
+    }),
+    assignedVendor: one(UserProfile, {
+      fields: [MarketingCampaignMember.assignedVendorId],
+      references: [UserProfile.id],
+    }),
+    convertedQuote: one(Quote, {
+      fields: [MarketingCampaignMember.convertedQuoteId],
+      references: [Quote.id],
+    }),
+    convertedOrder: one(SalesOrder, {
+      fields: [MarketingCampaignMember.convertedOrderId],
+      references: [SalesOrder.id],
+    }),
+  }),
+);
+
+export type RagDocumentItemSelect = typeof ragDocumentItems.$inferSelect;
+export type RagDocumentItemInsert = typeof ragDocumentItems.$inferInsert;
+export type DocumentIngestionJobSelect =
+  typeof documentIngestionJob.$inferSelect;
+export type DocumentIngestionJobInsert =
+  typeof documentIngestionJob.$inferInsert;
+export type CustomerMarketingProfileSelect =
+  typeof CustomerMarketingProfile.$inferSelect;
+export type CustomerMarketingProfileInsert =
+  typeof CustomerMarketingProfile.$inferInsert;
+export type CustomerConsentEventSelect =
+  typeof CustomerConsentEvent.$inferSelect;
+export type CustomerConsentEventInsert =
+  typeof CustomerConsentEvent.$inferInsert;
+export type MarketingSegmentSelect = typeof MarketingSegment.$inferSelect;
+export type MarketingCampaignSelect = typeof MarketingCampaign.$inferSelect;
+export type MarketingCampaignMemberSelect =
+  typeof MarketingCampaignMember.$inferSelect;

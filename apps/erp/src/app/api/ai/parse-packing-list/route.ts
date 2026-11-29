@@ -5,13 +5,23 @@ import JSZip from "jszip";
 import sharp from "sharp";
 import { z } from "zod/v4";
 
-import type { UserRole } from "@cendaro/validators";
+import type { ImportCurrency, UserRole } from "@cendaro/validators";
 import {
+  analyzeProductImagesWithGemini,
   buildSpotlightBoundaryInstruction,
+  compileTabularRowsDeterministically,
+  convertImportAmountToUsd,
   createSpotlightedDelimiter,
   evaluateInputGuardrails,
+  extractItemsFromDocumentWithGemini,
+  generateStructuredJson,
+  inferTabularSchema,
   isValidUuid,
+  logger,
+  lookupSavedTemplateProfile,
   mapClaimsToUser,
+  matchImportedItemsToCatalog,
+  resolveWorkspaceImportRates,
   runInWorkspaceRlsReadonly,
   sanitizeDocumentStructuralContent,
   scanOutputDLP,
@@ -26,7 +36,11 @@ import {
   Container,
   Product,
 } from "@cendaro/db/schema";
-import { can } from "@cendaro/validators";
+import {
+  can,
+  isHelperWorksheetName,
+  unrollMergedSheetRows,
+} from "@cendaro/validators";
 
 import { env } from "~/env";
 import { readBodyWithByteLimit } from "~/lib/request-body-limit";
@@ -50,6 +64,7 @@ type ParsedItem = z.infer<typeof ParsedItemSchema>;
 
 interface MatchedItem extends ParsedItem {
   suggested_product_id: string | null;
+  suggested_product_name?: string | null;
   match_type: "exact_sku" | "name_similarity" | "ai_only" | "no_match";
   match_confidence: number;
   image_url: string | null;
@@ -59,8 +74,11 @@ interface MatchedItem extends ParsedItem {
 interface ExtractedImage {
   buffer: Buffer;
   index: number;
+  /** 0-based worksheet row index resolved from `xl/drawings/drawing*.xml` when present */
+  anchorRow?: number;
   fileName: string;
   mimeType: string;
+  _url?: string;
 }
 
 const VisionResultSchema = z.object({
@@ -124,11 +142,26 @@ const MAX_REQUEST_BYTES = 10 * 1024 * 1024; // matches the tRPC route's own DoS 
 /** Thrown when an uploaded file exceeds a decompression/size safety limit. */
 class PayloadTooLargeError extends Error {}
 
-const ALLOWED_EXTENSIONS = [".xlsx", ".xls", ".pdf"] as const;
+const ALLOWED_EXTENSIONS = [
+  ".xlsx",
+  ".xls",
+  ".csv",
+  ".pdf",
+  ".jpg",
+  ".jpeg",
+  ".png",
+  ".webp",
+] as const;
 const ALLOWED_MIME_TYPES = new Set([
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   "application/vnd.ms-excel",
+  "text/csv",
+  "application/csv",
+  "text/plain",
   "application/pdf",
+  "image/jpeg",
+  "image/png",
+  "image/webp",
 ]);
 
 function sleep(ms: number): Promise<void> {
@@ -387,16 +420,28 @@ async function parseExcel(buffer: ArrayBuffer): Promise<string[][]> {
     sheetRows: MAX_SHEET_ROWS,
   });
   const allRows: string[][] = [];
+  const candidateNames = workbook.SheetNames.filter(
+    (sn) => !isHelperWorksheetName(sn),
+  );
+  const sheetNames =
+    candidateNames.length > 0
+      ? candidateNames
+      : workbook.SheetNames.slice(0, 1);
 
-  for (const sheetName of workbook.SheetNames) {
+  for (const sheetName of sheetNames) {
     const sheet = workbook.Sheets[sheetName];
     if (!sheet) continue;
-    const rows = XLSX.utils.sheet_to_json<string[]>(sheet, {
-      header: 1,
-      defval: "",
-      blankrows: false,
-    });
-    for (const row of rows) {
+    const rawRows = XLSX.utils
+      .sheet_to_json<string[]>(sheet, {
+        header: 1,
+        defval: "",
+        blankrows: false,
+      })
+      .map((r) => r.map((c) => String(c)));
+    const unrolled = sheet["!merges"]?.length
+      ? unrollMergedSheetRows(rawRows, sheet["!merges"])
+      : rawRows;
+    for (const row of unrolled) {
       const cleaned = row.map((cell) =>
         sanitizeDocumentStructuralContent(String(cell)).trim(),
       );
@@ -438,26 +483,82 @@ async function extractImagesFromXlsx(
 ): Promise<ExtractedImage[]> {
   const zip = await JSZip.loadAsync(buffer);
   const entries = Object.entries(zip.files);
-  // Reject before decompressing anything — a zip bomb can carry far more
-  // entries than any real .xlsx workbook ever would (F8.3).
   if (entries.length > MAX_ZIP_ENTRIES) {
     throw new PayloadTooLargeError(
       `El archivo contiene demasiadas entradas comprimidas (> ${MAX_ZIP_ENTRIES})`,
     );
   }
 
+  // Resolve cell-row anchors from `xl/drawings/drawing*.xml` + `_rels/drawing*.xml.rels`
+  // so embedded product photos align with their exact Excel row instead of arbitrary zip order!
+  const mediaPathToRow = new Map<string, number>();
+  for (const [entryPath, zFile] of entries) {
+    if (zFile.dir) continue;
+    const drawMatch = /^xl\/drawings\/(drawing\d+\.xml)$/i.exec(entryPath);
+    if (!drawMatch?.[1]) continue;
+    const drawFile = drawMatch[1];
+    const relsEntry = zip.file(`xl/drawings/_rels/${drawFile}.rels`);
+    if (!relsEntry) continue;
+
+    try {
+      const [drawXml, relsXml] = await Promise.all([
+        zFile.async("string"),
+        relsEntry.async("string"),
+      ]);
+      const rIdToMedia = new Map<string, string>();
+      for (const rMatch of relsXml.matchAll(
+        /<Relationship\b[^>]*\bId="([^"]+)"[^>]*\bTarget="([^"]+)"/gi,
+      )) {
+        const rid = rMatch[1] ?? "";
+        const target = (rMatch[2] ?? "").replace(/^\.\.\//, "xl/");
+        if (rid && target.startsWith("xl/media/")) {
+          rIdToMedia.set(rid, target);
+        }
+      }
+      for (const aMatch of drawXml.matchAll(
+        /<(?:xdr:)?(?:twoCellAnchor|oneCellAnchor)\b[^>]*>([\s\S]*?)<\/(?:xdr:)?(?:twoCellAnchor|oneCellAnchor)>/gi,
+      )) {
+        const block = aMatch[1] ?? "";
+        const fromRowMatch =
+          /<(?:xdr:)?from>[\s\S]*?<(?:xdr:)?row>(\d+)<\/(?:xdr:)?row>/.exec(
+            block,
+          );
+        const blipMatch = /\br:embed="([^"]+)"/.exec(block);
+        if (fromRowMatch?.[1] && blipMatch?.[1]) {
+          const mediaPath = rIdToMedia.get(blipMatch[1]);
+          const rowZeroBased = Number.parseInt(fromRowMatch[1], 10);
+          if (mediaPath && Number.isFinite(rowZeroBased)) {
+            mediaPathToRow.set(mediaPath, rowZeroBased);
+          }
+        }
+      }
+    } catch {
+      // Non-fatal: fall back to natural media order if drawing XML is non-standard
+    }
+  }
+
+  const rawMediaEntries = entries
+    .filter(([path, file]) => {
+      if (file.dir || !path.startsWith("xl/media/")) return false;
+      const ext = path.split(".").pop()?.toLowerCase() ?? "";
+      return IMAGE_EXTENSIONS.has(ext);
+    })
+    .sort(([pathA], [pathB]) => {
+      const rowA = mediaPathToRow.get(pathA);
+      const rowB = mediaPathToRow.get(pathB);
+      if (rowA !== undefined && rowB !== undefined) return rowA - rowB;
+      if (rowA !== undefined) return -1;
+      if (rowB !== undefined) return 1;
+      return pathA.localeCompare(pathB, undefined, { numeric: true });
+    });
+
   const images: ExtractedImage[] = [];
   let idx = 0;
   let uncompressedBytes = 0;
 
-  for (const [path, file] of entries) {
-    if (images.length >= MAX_TOTAL_IMAGES) break; // Stop decompressing once we have enough
-    if (file.dir) continue;
-    // Images in XLSX are stored in xl/media/
-    if (!path.startsWith("xl/media/")) continue;
+  for (const [path, file] of rawMediaEntries) {
+    if (images.length >= MAX_TOTAL_IMAGES) break;
     const ext = path.split(".").pop()?.toLowerCase() ?? "";
-    if (!IMAGE_EXTENSIONS.has(ext)) continue;
-
     const data = await file.async("nodebuffer");
     uncompressedBytes += data.length;
     if (uncompressedBytes > MAX_ZIP_UNCOMPRESSED_BYTES) {
@@ -473,6 +574,7 @@ async function extractImagesFromXlsx(
     images.push({
       buffer: compressed,
       index: idx++,
+      anchorRow: mediaPathToRow.get(path),
       fileName: path.split("/").pop() ?? `image_${idx}`,
       mimeType,
     });
@@ -768,8 +870,16 @@ Devuelve SOLO {"items": [...]} sin explicaciones ni markdown.`,
     const data = (await response.json()) as GroqResponse;
     let content = data.choices[0]?.message.content ?? "{}";
 
-    // Sanitize Qwen3 think tags and /no_think markers
-    content = content.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+    // Sanitize Qwen3 think tags and /no_think markers using linear O(N) string scans (ReDoS-free)
+    let searchFrom = 0;
+    while (searchFrom < content.length) {
+      const openIdx = content.indexOf("<think>", searchFrom);
+      if (openIdx === -1) break;
+      const closeIdx = content.indexOf("</think>", openIdx + 7);
+      if (closeIdx === -1) break;
+      content = content.slice(0, openIdx) + content.slice(closeIdx + 8);
+      searchFrom = openIdx;
+    }
     content = content.replace(/\/no_think/g, "").trim();
 
     try {
@@ -779,10 +889,12 @@ Devuelve SOLO {"items": [...]} sin explicaciones ni markdown.`,
       }
       return [];
     } catch {
-      const regex = /\[[\s\S]*\]/;
-      const match = regex.exec(content);
-      if (match) {
-        return parseItemsArray(JSON.parse(match[0]) as unknown);
+      const arrStart = content.indexOf("[");
+      const arrEnd = content.lastIndexOf("]");
+      if (arrStart !== -1 && arrEnd > arrStart) {
+        return parseItemsArray(
+          JSON.parse(content.slice(arrStart, arrEnd + 1)) as unknown,
+        );
       }
       return [];
     }
@@ -925,6 +1037,73 @@ export function isOwnedStorageUrl(url: string, workspaceId: string): boolean {
   return prefixRe.test(parsed.pathname);
 }
 
+/**
+ * Reconstructs a canonical, SSRF-free Supabase Storage URL anchored strictly
+ * to the server-configured `env.NEXT_PUBLIC_SUPABASE_URL` origin and the
+ * caller's verified `workspaceId`, encoding every path segment with
+ * `encodeURIComponent` so untrusted URL strings never flow to `fetch()`.
+ */
+export function resolveOwnedStorageFetchUrl(
+  rawUrl: string,
+  workspaceId: string,
+): string | null {
+  if (!isOwnedStorageUrl(rawUrl, workspaceId)) {
+    return null;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return null;
+  }
+
+  const publicPrefix = "/storage/v1/object/public/";
+  if (!parsed.pathname.toLowerCase().startsWith(publicPrefix)) {
+    return null;
+  }
+
+  const rawSegments = parsed.pathname.slice(publicPrefix.length).split("/");
+  const [rawBucket, rawTenantSegment, ...rawObjectSegments] = rawSegments;
+  if (
+    !rawBucket ||
+    !rawTenantSegment ||
+    rawObjectSegments.length === 0 ||
+    rawTenantSegment.toLowerCase() !== workspaceId.toLowerCase()
+  ) {
+    return null;
+  }
+
+  if (!/^[A-Za-z0-9._-]+$/.test(rawBucket)) {
+    return null;
+  }
+
+  const safeObjectSegments: string[] = [];
+  for (const seg of rawObjectSegments) {
+    if (!seg) return null;
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(seg);
+    } catch {
+      return null;
+    }
+    if (
+      decoded.length === 0 ||
+      decoded === "." ||
+      decoded === ".." ||
+      decoded.includes("/") ||
+      decoded.includes("\\") ||
+      hasAsciiControlOrWhitespace(seg)
+    ) {
+      return null;
+    }
+    safeObjectSegments.push(encodeURIComponent(decoded));
+  }
+
+  const trustedOrigin = new URL(env.NEXT_PUBLIC_SUPABASE_URL).origin;
+  const safeBucket = encodeURIComponent(rawBucket);
+  return `${trustedOrigin}${publicPrefix}${safeBucket}/${workspaceId}/${safeObjectSegments.join("/")}`;
+}
+
 export async function POST(request: NextRequest) {
   if (!isTrustedOrigin(request.headers, request.url)) {
     return NextResponse.json(
@@ -933,9 +1112,11 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  if (!env.GROQ_API_KEY) {
+  const hasGemini = Boolean(env.GEMINI_API_KEY?.trim());
+  const hasGroq = Boolean(env.GROQ_API_KEY?.trim());
+  if (!hasGemini && !hasGroq) {
     return NextResponse.json(
-      { error: "GROQ_API_KEY no configurada" },
+      { error: "GEMINI_API_KEY o GROQ_API_KEY no configurada" },
       { status: 500 },
     );
   }
@@ -997,12 +1178,11 @@ export async function POST(request: NextRequest) {
   const member = { workspaceId, role: memberRole };
 
   // ── Per-user Rate Limit ──
-  // 3 parse requests per 60s per authenticated user.
-  // Prevents a compromised session from draining the Groq API quota.
+  // 10 parse requests per 60s per authenticated user (supports multi-file drops).
   const { rateLimit } = await import("~/lib/rate-limit");
   const rlResult = await rateLimit(`ai:user:${user.id}`, {
     window: 60_000,
-    max: 3,
+    max: 10,
   });
   if (!rlResult.success) {
     const retryAfter = Math.ceil((rlResult.reset - Date.now()) / 1_000);
@@ -1038,7 +1218,7 @@ export async function POST(request: NextRequest) {
     req = limited.request;
   }
 
-  const apiKey = String(env.GROQ_API_KEY);
+  const apiKey = String(env.GROQ_API_KEY ?? "");
 
   try {
     const contentType = req.headers.get("content-type") ?? "";
@@ -1047,9 +1227,15 @@ export async function POST(request: NextRequest) {
     let rows: string[][];
     let extractedImages: ExtractedImage[] = [];
     let containerId: string;
+    let uploadedFilename = "packing-list.xlsx";
+    let rawPdfBase64: string | undefined;
+    let rawImageBase64: string | undefined;
+    let rawImageMime: "image/jpeg" | "image/png" | "image/webp" | undefined;
+    let isPdfSource = false;
+    let isImageSource = false;
 
     if (contentType.includes("application/json")) {
-      // ═══ JSON PATH: Client-parsed Excel data (chunked) ═══
+      // ═══ JSON PATH: Client-parsed Excel/CSV data (chunked) ═══
       // Browser already parsed the file — we receive lightweight JSON chunks (≤2MB each)
       const rawBody: unknown = await req.json();
       const parsedBody = ClientParsedInputSchema.safeParse(rawBody);
@@ -1069,22 +1255,11 @@ export async function POST(request: NextRequest) {
         )
         .filter((row) => row.some((c) => c.length > 0));
 
-      // ── Chunked mode: images are NOT embedded in JSON payload ──
-      // Images are either:
-      //   a) Skipped entirely (text-only mode)
-      //   b) Uploaded to Supabase Storage and referenced via imageUrls (Tier 3)
-      // Legacy base64 images are ignored in chunked mode to stay under 4.5MB
       if (body.imageUrls && body.imageUrls.length > 0) {
-        // Tier 3: Groq Vision via URL reference — images stay in Supabase Storage
-        // Each URL can be up to 20MB — Groq fetches directly, zero data through Vercel.
-        // Every URL must resolve to this project's own storage, under this
-        // caller's own workspace path (F8.2) — reject the whole request
-        // rather than silently drop offending URLs, since a URL that fails
-        // this check is a sign of a tampered client, not a benign mismatch.
-        const hasForeignUrl = body.imageUrls.some(
-          (url) => !isOwnedStorageUrl(url, member.workspaceId),
+        const resolvedStorageUrls = body.imageUrls.map((url) =>
+          resolveOwnedStorageFetchUrl(url, member.workspaceId),
         );
-        if (hasForeignUrl) {
+        if (resolvedStorageUrls.some((safeUrl) => safeUrl === null)) {
           return NextResponse.json(
             {
               error:
@@ -1093,17 +1268,22 @@ export async function POST(request: NextRequest) {
             { status: 400 },
           );
         }
-        extractedImages = body.imageUrls.map((url, idx) => ({
-          buffer: Buffer.alloc(0), // No binary data — URL-only mode
-          index: idx,
-          fileName: `image_${idx}`,
-          mimeType: "image/jpeg",
-          _url: new URL(url.trim()).href, // Canonicalized URL for vision pipeline
-        }));
+        extractedImages = resolvedStorageUrls.flatMap((safeUrl, idx) =>
+          safeUrl === null
+            ? []
+            : [
+                {
+                  buffer: Buffer.alloc(0),
+                  index: idx,
+                  fileName: `image_${idx}`,
+                  mimeType: "image/jpeg",
+                  _url: safeUrl,
+                },
+              ],
+        );
       }
-      // Note: body.images (legacy base64) is intentionally ignored in chunked mode
     } else {
-      // ═══ FORMDATA PATH: Raw file upload (PDF ≤ 4MB) ═══
+      // ═══ FORMDATA PATH: Raw file upload (PDF/CSV/Excel ≤ 4MB) ═══
       const formData = await req.formData();
       const file = formData.get("file") as File | null;
       const formContainerId = formData.get("containerId") as string | null;
@@ -1116,12 +1296,12 @@ export async function POST(request: NextRequest) {
       }
 
       containerId = formContainerId;
+      uploadedFilename = file.name || "documento";
 
-      // Validate file size (Vercel limit is 4.5MB, guard at 4MB)
-      if (file.size > 4 * 1024 * 1024) {
+      if (file.size > 10 * 1024 * 1024) {
         return NextResponse.json(
           {
-            error: `Archivo demasiado grande para subida directa (${(file.size / 1024 / 1024).toFixed(1)}MB). Máximo: 4MB. Para archivos más grandes, usa formato Excel — se procesa en el navegador sin límite de tamaño.`,
+            error: `Archivo demasiado grande para subida directa (${(file.size / 1024 / 1024).toFixed(1)}MB). Máximo directo: 10MB.`,
           },
           { status: 413 },
         );
@@ -1136,27 +1316,51 @@ export async function POST(request: NextRequest) {
 
       if (!hasValidExtension || !hasValidMime) {
         return NextResponse.json(
-          { error: "Formato no soportado. Use Excel (.xlsx/.xls) o PDF" },
+          {
+            error:
+              "Formato no soportado. Use Excel (.xlsx/.xls), CSV (.csv), PDF o Imagen (.jpg/.png/.webp)",
+          },
           { status: 400 },
         );
       }
 
-      // Parse file server-side
       const buffer = await file.arrayBuffer();
 
-      if (fileName.endsWith(".xlsx") || fileName.endsWith(".xls")) {
-        const [parsedRows, images] = await Promise.all([
-          parseExcel(buffer),
-          extractImagesFromXlsx(buffer),
-        ]);
+      if (
+        fileName.endsWith(".xlsx") ||
+        fileName.endsWith(".xls") ||
+        fileName.endsWith(".csv")
+      ) {
+        const parsedRows = await parseExcel(buffer);
+        const images = fileName.endsWith(".xlsx")
+          ? await extractImagesFromXlsx(buffer)
+          : [];
         rows = parsedRows;
         extractedImages = images;
+      } else if (/\.(jpg|jpeg|png|webp)$/.test(fileName)) {
+        isImageSource = true;
+        const normalizedImg = await sharp(Buffer.from(buffer), {
+          limitInputPixels: MAX_INPUT_PIXELS,
+        })
+          .rotate()
+          .resize(2048, 2048, { fit: "inside", withoutEnlargement: true })
+          .jpeg({ quality: 88 })
+          .toBuffer();
+        rawImageBase64 = normalizedImg.toString("base64");
+        rawImageMime = "image/jpeg";
+        rows = [["[Fotografía de packing list / factura]"]];
+        extractedImages = [];
       } else {
+        isPdfSource = true;
+        rawPdfBase64 = Buffer.from(buffer).toString("base64");
         const [parsedRows, images] = await Promise.all([
-          parsePDF(buffer),
+          parsePDF(buffer).catch(() => [] as string[][]),
           extractImagesFromPdf(buffer),
         ]);
-        rows = parsedRows;
+        rows =
+          parsedRows.length > 0
+            ? parsedRows
+            : [["[PDF escaneado o multimodal]"]];
         extractedImages = images;
       }
     }
@@ -1188,15 +1392,28 @@ export async function POST(request: NextRequest) {
           return null;
         }
 
-        const [promptCfg, catalogSnap] = await Promise.all([
-          loadPromptConfig(tx, member.workspaceId),
-          buildCatalogContext(tx, member.workspaceId),
-        ]);
+        const promptCfg = await loadPromptConfig(tx, member.workspaceId);
+        const catalogSnap = await buildCatalogContext(tx, member.workspaceId);
+        const importRates = await resolveWorkspaceImportRates(
+          tx,
+          member.workspaceId,
+        );
+        const savedProfile =
+          !isPdfSource && !isImageSource
+            ? await lookupSavedTemplateProfile(
+                tx,
+                member.workspaceId,
+                "packing_list",
+                rows.slice(0, 30),
+              )
+            : null;
 
         return {
           config: promptCfg,
           catalogContext: catalogSnap.context,
           catalogProducts: catalogSnap.products,
+          importRates,
+          savedProfile,
         };
       },
     );
@@ -1208,14 +1425,349 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const { config, catalogContext, catalogProducts } = workspaceSnapshot;
-
-    // ── 3. Build few-shot examples ──
+    const {
+      config,
+      catalogContext,
+      catalogProducts,
+      importRates,
+      savedProfile,
+    } = workspaceSnapshot;
     const fewShotText = config
       ? buildFewShotExamples(config.fewShotExamples)
       : "";
 
-    // ── 4. Assemble system prompt ──
+    // ═══ GEMINI FREE-TIER ZERO-TEMPLATE + SEMANTIC RAG PIPELINE ═══
+    if (hasGemini) {
+      const maxCols = rows.reduce((acc, r) => Math.max(acc, r.length), 0);
+      let extractedItems: ParsedItem[] = [];
+      let promptSourceLabel = "gemini-free-tier";
+      let detectedCurrency: ImportCurrency = "USD";
+      let headerRowOffset = 1;
+      let learnedProfilePayload: {
+        headerFingerprint: string;
+        sampleHeaders: string[];
+        columnMapping: Record<string, number>;
+        transformRules: Record<string, unknown>;
+      } | null = null;
+
+      if (isPdfSource || isImageSource || maxCols <= 1) {
+        const joinedText = rows
+          .map((r) => r.join(" "))
+          .filter(
+            (l) =>
+              l !== "[PDF escaneado o multimodal]" &&
+              l !== "[Fotografía de packing list / factura]",
+          )
+          .join("\n");
+        const docRes = await extractItemsFromDocumentWithGemini({
+          workspaceId: member.workspaceId,
+          userId: user.id,
+          filename: uploadedFilename,
+          targetDomain: "packing_list",
+          extractedText: joinedText || undefined,
+          pdfBase64: rawPdfBase64,
+          imageBase64: rawImageBase64,
+          imageMimeType: rawImageMime,
+          customContext: [config?.businessContext ?? "", fewShotText]
+            .filter(Boolean)
+            .join("\n"),
+        });
+        promptSourceLabel = `${docRes.provider}:${docRes.model}`;
+        detectedCurrency = docRes.currency;
+        extractedItems = docRes.items
+          .filter((it) => it.quantity > 0 || (it.unitCost ?? 0) > 0)
+          .map((it) => {
+            const usdCost =
+              detectedCurrency !== "USD" && it.unitCost !== null
+                ? convertImportAmountToUsd(
+                    it.unitCost,
+                    detectedCurrency,
+                    importRates,
+                  ).amountUsd
+                : it.unitCost;
+            return {
+              original_name: it.nameOriginal ?? it.name,
+              name_es: it.name,
+              quantity: it.quantity > 0 ? it.quantity : 1,
+              unit_cost: usdCost,
+              weight_kg: it.weightKg,
+              sku_hint: it.skuAutoGenerated ? null : it.sku,
+              category_hint: it.categoryRaw ?? null,
+              confidence: Math.round(it.confidence * 100),
+            };
+          });
+      } else {
+        // Tabular path: 1 schema inference call (or 0 calls on saved profile/alias) + deterministic row compile
+        const schema = await inferTabularSchema({
+          workspaceId: member.workspaceId,
+          userId: user.id,
+          input: {
+            targetDomain: "packing_list",
+            filename: uploadedFilename,
+            sampleRows: rows.slice(0, 30),
+            totalRowCount: rows.length,
+          },
+          savedProfile,
+        });
+        headerRowOffset = schema.headerRowIndex + 1;
+        detectedCurrency = schema.transformRules.currency;
+        promptSourceLabel =
+          schema.source === "template_profile"
+            ? `huella:${schema.matchedProfileName ?? "guardada"}`
+            : schema.source;
+
+        if (
+          schema.source !== "template_profile" &&
+          schema.headerFingerprint !== "0".repeat(64) &&
+          Object.keys(schema.columnMapping).length >= 1
+        ) {
+          learnedProfilePayload = {
+            headerFingerprint: schema.headerFingerprint,
+            sampleHeaders: schema.detectedHeaders.slice(0, 50),
+            columnMapping: schema.columnMapping,
+            transformRules: schema.transformRules as unknown as Record<
+              string,
+              unknown
+            >,
+          };
+        }
+
+        const compiled = compileTabularRowsDeterministically(
+          rows,
+          schema,
+        ).filter(
+          // Drop residual zero-quantity footer/summary rows so they never become fake quantity=1 items
+          (it) => it.quantity > 0 || (it.unitCost ?? 0) > 0,
+        );
+
+        // Batch-translate foreign (Chinese/English) item names & infer categories in <= 1 Gemini call per 60 items
+        const translationZod = z.object({
+          translations: z.array(
+            z.object({
+              idx: z.int().min(0),
+              name_es: z.string().min(1).max(512),
+              category_hint: z.string().max(128).nullable().default(null),
+            }),
+          ),
+        });
+
+        const needsTranslation = compiled
+          .map((item, idx) => ({ item, idx }))
+          .filter(
+            ({ item }) =>
+              /[\u4E00-\u9FFF]/.test(item.name) || !item.categoryRaw,
+          );
+
+        const translatedMap = new Map<
+          number,
+          { name_es: string; category_hint: string | null }
+        >();
+
+        const BATCH_TRANSLATE = 60;
+        for (
+          let start = 0;
+          start < needsTranslation.length;
+          start += BATCH_TRANSLATE
+        ) {
+          const slice = needsTranslation.slice(start, start + BATCH_TRANSLATE);
+          try {
+            const trRes = await generateStructuredJson({
+              workspaceId: member.workspaceId,
+              userId: user.id,
+              operationLabel: "packing_list_translate_categorize",
+              systemInstruction: [
+                "Traduce al español comercial venezolano cada descripción de artículo de importación y sugiere su categoría mayorista.",
+                "Conserva medidas, voltajes, materiales y códigos técnicos.",
+                fewShotText,
+              ]
+                .filter(Boolean)
+                .join("\n"),
+              untrustedUserText: JSON.stringify(
+                slice.map(({ item, idx }) => ({
+                  idx,
+                  name: item.name,
+                  category: item.categoryRaw ?? null,
+                })),
+              ),
+              zodSchema: translationZod,
+              timeoutMs: 16_000,
+            });
+            for (const entry of trRes.data.translations) {
+              translatedMap.set(entry.idx, {
+                name_es: entry.name_es,
+                category_hint: entry.category_hint,
+              });
+            }
+          } catch {
+            // Keep original compiled names if translation batch is skipped
+          }
+        }
+
+        extractedItems = compiled.map((it, idx) => {
+          const tr = translatedMap.get(idx);
+          const usdCost =
+            detectedCurrency !== "USD" && it.unitCost !== null
+              ? convertImportAmountToUsd(
+                  it.unitCost,
+                  detectedCurrency,
+                  importRates,
+                ).amountUsd
+              : it.unitCost;
+          return {
+            original_name: it.nameOriginal ?? it.name,
+            name_es: tr?.name_es ?? it.name,
+            quantity: it.quantity > 0 ? it.quantity : 1,
+            unit_cost: usdCost,
+            weight_kg: it.weightKg,
+            sku_hint: it.skuAutoGenerated ? null : it.sku,
+            category_hint: it.categoryRaw ?? tr?.category_hint ?? null,
+            confidence: Math.round(it.confidence * 100),
+          };
+        });
+      }
+
+      // Hydrate Storage-referenced `imageUrls` (JSON chunk path) as well as inline buffers
+      const hydratedImages = await Promise.all(
+        extractedImages.slice(0, MAX_TOTAL_IMAGES).map(async (img) => {
+          if (img.buffer.length > 0) return img;
+          if (!img._url) return img;
+          try {
+            const r = await fetch(img._url, {
+              redirect: "error",
+              signal: AbortSignal.timeout(8_000),
+            });
+            if (!r.ok) return img;
+            const ab = await r.arrayBuffer();
+            if (ab.byteLength === 0 || ab.byteLength > 10 * 1024 * 1024) {
+              return img;
+            }
+            const compressed = await compressImage(Buffer.from(ab));
+            return { ...img, buffer: compressed };
+          } catch {
+            return img;
+          }
+        }),
+      );
+
+      const binaryImages = hydratedImages
+        .filter((img) => img.buffer.length > 0)
+        .map((img) => {
+          const mimeType: "image/png" | "image/jpeg" | "image/webp" =
+            img.mimeType === "image/png" || img.mimeType === "image/webp"
+              ? img.mimeType
+              : "image/jpeg";
+          const alignedItemIdx =
+            img.anchorRow !== undefined
+              ? Math.max(0, img.anchorRow - headerRowOffset)
+              : img.index;
+          return {
+            index: alignedItemIdx,
+            mimeType,
+            base64Data: img.buffer.toString("base64"),
+            urlRef: img._url ?? null,
+          };
+        });
+
+      const [visionMap, semanticMatches] = await Promise.all([
+        analyzeProductImagesWithGemini({
+          workspaceId: member.workspaceId,
+          userId: user.id,
+          images: binaryImages,
+        }),
+        extractedItems.length > 0
+          ? matchImportedItemsToCatalog(
+              db,
+              member.workspaceId,
+              extractedItems.map((it) => ({
+                sku: it.sku_hint,
+                skuAutoGenerated: !it.sku_hint,
+                name: it.name_es,
+                nameOriginal: it.original_name,
+                categoryRaw: it.category_hint,
+              })),
+            )
+          : Promise.resolve([]),
+      ]);
+
+      const urlByItemIdx = new Map<number, string>();
+      for (const bImg of binaryImages) {
+        if (bImg.urlRef) {
+          urlByItemIdx.set(bImg.index, bImg.urlRef);
+        }
+      }
+
+      const matchedItems: MatchedItem[] = extractedItems.map((item, idx) => {
+        const sem = semanticMatches[idx];
+        const vis = visionMap.get(idx);
+        const matchType: MatchedItem["match_type"] =
+          sem?.matchMethod === "exact_sku" ||
+          sem?.matchMethod === "exact_barcode"
+            ? "exact_sku"
+            : sem?.matchedProductId
+              ? "name_similarity"
+              : "no_match";
+        return {
+          ...item,
+          name_es:
+            item.name_es.length < 3 && vis?.product_name_es
+              ? vis.product_name_es
+              : item.name_es,
+          category_hint:
+            item.category_hint ??
+            sem?.suggestedCategoryName ??
+            vis?.category ??
+            null,
+          suggested_product_id: sem?.matchedProductId ?? null,
+          suggested_product_name: sem?.matchedProductName ?? null,
+          match_type: matchType,
+          match_confidence: sem ? Math.round(sem.confidence * 100) : 0,
+          image_url: urlByItemIdx.get(idx) ?? null,
+          image_description: vis
+            ? `${vis.product_name_es} (${vis.material}, ${vis.colors.join("/")})`.slice(
+                0,
+                300,
+              )
+            : null,
+        };
+      });
+
+      const stats = {
+        matched: matchedItems.filter(
+          (i) =>
+            i.match_type === "exact_sku" ||
+            (i.match_type === "name_similarity" && i.match_confidence >= 80),
+        ).length,
+        review: matchedItems.filter(
+          (i) => i.match_type === "name_similarity" && i.match_confidence < 80,
+        ).length,
+        newItems: matchedItems.filter(
+          (i) => i.match_type === "no_match" || i.match_type === "ai_only",
+        ).length,
+        highConfidence: matchedItems.filter((i) => i.confidence >= 90).length,
+        mediumConfidence: matchedItems.filter(
+          (i) => i.confidence >= 60 && i.confidence < 90,
+        ).length,
+        lowConfidence: matchedItems.filter((i) => i.confidence < 60).length,
+        imagesExtracted: extractedImages.length,
+        imagesAnalyzed: visionMap.size,
+      };
+
+      return NextResponse.json({
+        success: true,
+        containerId,
+        totalRows: rows.length,
+        totalChunks: 1,
+        failedChunks: [],
+        itemCount: matchedItems.length,
+        items: matchedItems,
+        stats,
+        promptSource: promptSourceLabel,
+        detectedCurrency,
+        learnedProfile: learnedProfilePayload,
+      });
+    }
+
+    // ═══ LEGACY GROQ FALLBACK PIPELINE (only when GEMINI_API_KEY is unset) ═══
     const systemPrompt = config
       ? assembleSystemPrompt(config.systemPrompt, catalogContext, fewShotText)
       : `Eres CENDARO-AI, un analista profesional de importación para un distribuidor mayorista multi-categoría en Venezuela.
@@ -1294,9 +1846,10 @@ Responde ÚNICAMENTE con JSON válido:
     });
   } catch (err: unknown) {
     // Log full error server-side for debugging — never expose internals to client
-    console.error(
-      "[parse-packing-list] Error:",
-      err instanceof Error ? err.message : err,
+    logger.error(
+      "parse-packing-list failed",
+      { module: "parse-packing-list" },
+      err,
     );
 
     if (err instanceof PayloadTooLargeError) {

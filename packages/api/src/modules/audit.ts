@@ -59,6 +59,44 @@ export function computeAuditChainHash(
     .digest("hex");
 }
 
+const SENSITIVE_AUDIT_KEYS = new Set([
+  "password",
+  "passwordhash",
+  "password_hash",
+  "newpassword",
+  "currentpassword",
+  "servicerolekey",
+  "service_role_key",
+]);
+
+function scrubSensitiveAuditValue(value: unknown, depth = 0): unknown {
+  if (depth > 6 || value === null || typeof value !== "object") {
+    return value;
+  }
+  if (value instanceof Date) {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    const next = value.map((item) => scrubSensitiveAuditValue(item, depth + 1));
+    const changed = next.some((cleaned, idx) => cleaned !== value[idx]);
+    return changed ? next : value;
+  }
+  const record = value as Record<string, unknown>;
+  let mutated = false;
+  const out: Record<string, unknown> = {};
+  for (const [key, entryVal] of Object.entries(record)) {
+    if (SENSITIVE_AUDIT_KEYS.has(key.toLowerCase())) {
+      out[key] = "[REDACTED]";
+      mutated = true;
+    } else {
+      const cleaned = scrubSensitiveAuditValue(entryVal, depth + 1);
+      if (cleaned !== entryVal) mutated = true;
+      out[key] = cleaned;
+    }
+  }
+  return mutated ? out : value;
+}
+
 /**
  * SHA-256 payload checksum stored in `audit_log.metadata`
  * (SOC 1 / SOC 2 Type II processing integrity). Shared with route handlers
@@ -68,6 +106,8 @@ export function buildAuditIntegrityMetadata(
   payload: IntegrityPayload,
   metadata: Record<string, unknown> = {},
 ): Record<string, unknown> {
+  const safeOldValue = scrubSensitiveAuditValue(payload.oldValue);
+  const safeNewValue = scrubSensitiveAuditValue(payload.newValue);
   const integrityHash = crypto
     .createHash("sha256")
     .update(
@@ -77,8 +117,8 @@ export function buildAuditIntegrityMetadata(
         action: payload.action,
         entity: payload.entity,
         entityId: payload.entityId,
-        oldValue: payload.oldValue,
-        newValue: payload.newValue,
+        oldValue: safeOldValue,
+        newValue: safeNewValue,
       }),
     )
     .digest("hex");

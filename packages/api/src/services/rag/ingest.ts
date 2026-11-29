@@ -8,7 +8,9 @@
  * structured/raw document ingestion with hierarchical structure-aware chunking.
  */
 
+import { randomUUID } from "node:crypto";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
+import { and, eq } from "drizzle-orm";
 
 import type {
   DocumentMetadata,
@@ -18,6 +20,7 @@ import type {
 } from "@cendaro/validators";
 import {
   ragDocumentChunks,
+  ragDocumentItems,
   ragDocuments,
   ragPiiVault,
 } from "@cendaro/db/schema";
@@ -33,7 +36,11 @@ import {
   chunkRawCommercialDocument,
   estimateTokenCount,
 } from "./chunker";
-import { generateEmbeddings } from "./embeddings";
+import { enrichChunksWithSituationalContext } from "./contextualizer";
+import {
+  generateEmbeddings,
+  resolveActiveEmbeddingModelId,
+} from "./embeddings";
 import { sanitizeDocumentStructuralContent } from "./guardrails";
 import {
   deriveWorkspaceKey,
@@ -74,9 +81,18 @@ export interface PreparedIngestPayload {
   })[];
   totalTokenCount: number;
   documentNumber: string | null;
+  embeddingModel?: string;
   sanitizedTitle?: string;
   sanitizedDocumentMeta?: DocumentMetadata;
   vaultEntries?: VaultRecord[];
+}
+
+function isUndefinedColumnOrTablePgError(err: unknown): boolean {
+  const code =
+    typeof err === "object" && err !== null && "code" in err
+      ? String((err as { code?: unknown }).code)
+      : "";
+  return code === "42703" || code === "42P01";
 }
 
 // ──────────────────────────────────────────────
@@ -175,9 +191,45 @@ export async function prepareIngestPayload(
     allVaultEntries.push(...vaultEntries);
   }
 
-  // Strictly generate embeddings server-side on sanitized content (V-01, Feature 14)
+  const rawCleanTitle =
+    sanitizeDocumentStructuralContent(input.title).trim() ||
+    "Documento sin título";
+  const { sanitizedContent: vaultedTitle, vaultEntries: titleVault } =
+    tokenizeAndVaultContent(rawCleanTitle, workspaceId, "pending");
+  if (titleVault.length > 0) {
+    allVaultEntries.push(...titleVault);
+  }
+  const sanitizedTitle = vaultedTitle.slice(0, 256) || "Documento sin título";
+
+  // Anthropic-style Situational Contextualization on already PII-vaulted unstructured chunks
+  const summaryChunk = sanitizedChunks.find(
+    (c) => c.chunkType === "document_summary",
+  );
+  const contextMap = await enrichChunksWithSituationalContext({
+    workspaceId,
+    documentTitle: sanitizedTitle,
+    documentType: input.documentType,
+    documentSummary:
+      summaryChunk?.content ?? sanitizedChunks[0]?.content ?? sanitizedTitle,
+    chunks: sanitizedChunks.map((c, idx) => ({
+      index: idx,
+      chunkType: c.chunkType,
+      sanitizedContent: c.content,
+    })),
+  });
+  for (const [idx, contextualized] of contextMap.entries()) {
+    const target = sanitizedChunks[idx];
+    if (target) {
+      target.content = contextualized;
+    }
+  }
+
+  // Strictly generate embeddings server-side on sanitized content with asymmetric taskType (V-01, Feature 14)
   const texts = sanitizedChunks.map((c) => c.content);
-  const computedVectors = await generateEmbeddings(texts);
+  const computedVectors = await generateEmbeddings(texts, {
+    taskType: "RETRIEVAL_DOCUMENT",
+    title: sanitizedTitle,
+  });
 
   const preparedChunks: (RagChunkInput & {
     embedding: number[];
@@ -228,20 +280,11 @@ export async function prepareIngestPayload(
     documentNumber = vaultedNum.slice(0, 64) || null;
   }
 
-  const rawCleanTitle =
-    sanitizeDocumentStructuralContent(input.title).trim() ||
-    "Documento sin título";
-  const { sanitizedContent: vaultedTitle, vaultEntries: titleVault } =
-    tokenizeAndVaultContent(rawCleanTitle, workspaceId, "pending");
-  if (titleVault.length > 0) {
-    allVaultEntries.push(...titleVault);
-  }
-  const sanitizedTitle = vaultedTitle.slice(0, 256) || "Documento sin título";
-
   return {
     preparedChunks,
     totalTokenCount,
     documentNumber,
+    embeddingModel: resolveActiveEmbeddingModelId(),
     sanitizedTitle,
     sanitizedDocumentMeta,
     vaultEntries: allVaultEntries,
@@ -258,43 +301,189 @@ export async function persistPreparedIngest(
   input: RagIngestInput,
   prepared: PreparedIngestPayload,
 ): Promise<IngestDocumentResult> {
-  const [doc] = await tx
-    .insert(ragDocuments)
-    .values({
-      workspaceId: ctx.workspace.workspaceId,
-      documentType: input.documentType,
-      documentNumber: prepared.documentNumber,
-      title:
-        prepared.sanitizedTitle ??
-        (sanitizeDocumentStructuralContent(input.title).trim() ||
-          "Documento sin título"),
-      fileUrl: input.fileUrl ?? null,
-      fileName: input.fileName ?? null,
-      status: "indexed",
-      metadata: prepared.sanitizedDocumentMeta ?? input.metadata,
-      tokenCount: prepared.totalTokenCount,
-      chunkCount: prepared.preparedChunks.length,
-      createdBy: ctx.user?.id ?? null,
-    })
-    .returning();
+  // Idempotent replacement when `(workspaceId, sourceModule, sourceEntityId, documentType)` is re-indexed
+  const deleteFn = (
+    tx as unknown as {
+      delete?: NodePgDatabase<Record<string, unknown>>["delete"];
+    }
+  ).delete;
+  if (
+    typeof deleteFn === "function" &&
+    input.sourceModule &&
+    input.sourceEntityId
+  ) {
+    try {
+      await deleteFn
+        .call(tx, ragDocuments)
+        .where(
+          and(
+            eq(ragDocuments.workspaceId, ctx.workspace.workspaceId),
+            eq(ragDocuments.sourceModule, input.sourceModule),
+            eq(ragDocuments.sourceEntityId, input.sourceEntityId),
+            eq(ragDocuments.documentType, input.documentType),
+          ),
+        );
+    } catch {
+      // Pre-040 or mock DB without `source_module` column: skip idempotent cleanup safely
+    }
+  }
+
+  const docMetaObj = prepared.sanitizedDocumentMeta as Record<string, unknown>;
+  const declaredRoles =
+    (docMetaObj.accessRules as { allowedRoles?: string[] } | undefined)
+      ?.allowedRoles ??
+    (docMetaObj.accessRoles as string[] | undefined) ??
+    (docMetaObj.allowed_roles as string[] | undefined) ??
+    null;
+  const declaredVendorId =
+    (docMetaObj.queryRestrictions as { vendorId?: string } | undefined)
+      ?.vendorId ??
+    (typeof docMetaObj.vendorId === "string" ? docMetaObj.vendorId : null);
+
+  const baseDocValues = {
+    workspaceId: ctx.workspace.workspaceId,
+    documentType: input.documentType,
+    documentNumber: prepared.documentNumber,
+    title:
+      prepared.sanitizedTitle ??
+      (sanitizeDocumentStructuralContent(input.title).trim() ||
+        "Documento sin título"),
+    fileUrl: input.fileUrl ?? null,
+    fileName: input.fileName ?? null,
+    status: "indexed" as const,
+    metadata: prepared.sanitizedDocumentMeta,
+    tokenCount: prepared.totalTokenCount,
+    chunkCount: prepared.preparedChunks.length,
+    createdBy: ctx.user?.id ?? null,
+  };
+
+  let doc: typeof ragDocuments.$inferSelect | undefined;
+  try {
+    const [inserted] = await tx
+      .insert(ragDocuments)
+      .values({
+        ...baseDocValues,
+        fileSha256: input.fileSha256 ?? null,
+        mimeType: input.mimeType ?? null,
+        fileSizeBytes: input.fileSizeBytes ?? null,
+        pageCount: input.pageCount ?? null,
+        sourceModule: input.sourceModule ?? null,
+        sourceEntityId: input.sourceEntityId ?? null,
+        embeddingModel:
+          prepared.embeddingModel ?? resolveActiveEmbeddingModelId(),
+        allowedRoles: Array.isArray(declaredRoles) ? declaredRoles : null,
+        restrictedVendorId:
+          declaredVendorId && /^[0-9a-f-]{36}$/i.test(declaredVendorId)
+            ? declaredVendorId
+            : null,
+      })
+      .returning();
+    doc = inserted;
+  } catch (err) {
+    if (!isUndefinedColumnOrTablePgError(err)) {
+      throw err;
+    }
+    const [fallbackInserted] = await tx
+      .insert(ragDocuments)
+      .values(baseDocValues)
+      .returning();
+    doc = fallbackInserted;
+  }
 
   if (!doc) {
     throw new Error("No se pudo crear el registro maestro de ragDocuments");
   }
 
   if (prepared.preparedChunks.length > 0) {
-    const chunkInserts = prepared.preparedChunks.map((chunk) => ({
-      documentId: doc.id,
-      workspaceId: ctx.workspace.workspaceId,
-      chunkIndex: chunk.chunkIndex ?? 0,
-      chunkType: chunk.chunkType,
-      content: chunk.content,
-      metadata: chunk.metadata,
-      tokenCount: chunk.tokenCount,
-      embedding: chunk.embedding,
-    }));
+    // Link Level-2 child chunks (`row_group`, `section`, etc.) to the Level-1 `document_summary` chunk
+    const summaryIdx = prepared.preparedChunks.findIndex(
+      (c) => c.chunkType === "document_summary",
+    );
+    const chunkIds = prepared.preparedChunks.map(() => randomUUID());
+    const parentSummaryId =
+      summaryIdx >= 0 ? (chunkIds[summaryIdx] ?? null) : null;
 
-    await tx.insert(ragDocumentChunks).values(chunkInserts);
+    const chunkInsertsWithParent = prepared.preparedChunks.map(
+      (chunk, idx) => ({
+        id: chunkIds[idx],
+        documentId: doc.id,
+        workspaceId: ctx.workspace.workspaceId,
+        chunkIndex: chunk.chunkIndex ?? idx,
+        chunkType: chunk.chunkType,
+        parentChunkId:
+          parentSummaryId && idx !== summaryIdx ? parentSummaryId : null,
+        content: chunk.content,
+        metadata: chunk.metadata,
+        tokenCount: chunk.tokenCount,
+        embedding: chunk.embedding,
+      }),
+    );
+
+    try {
+      await tx.insert(ragDocumentChunks).values(chunkInsertsWithParent);
+    } catch (err) {
+      if (!isUndefinedColumnOrTablePgError(err)) {
+        throw err;
+      }
+      const legacyChunkInserts = prepared.preparedChunks.map((chunk, idx) => ({
+        documentId: doc.id,
+        workspaceId: ctx.workspace.workspaceId,
+        chunkIndex: chunk.chunkIndex ?? idx,
+        chunkType: chunk.chunkType,
+        content: chunk.content,
+        metadata: chunk.metadata,
+        tokenCount: chunk.tokenCount,
+        embedding: chunk.embedding,
+      }));
+      await tx.insert(ragDocumentChunks).values(legacyChunkInserts);
+    }
+  }
+
+  // Persist structured relational line items (`rag_document_items`) for 100% deterministic SQL math
+  if (input.items && input.items.length > 0) {
+    try {
+      const ITEM_BATCH = 500;
+      for (let offset = 0; offset < input.items.length; offset += ITEM_BATCH) {
+        const slice = input.items.slice(offset, offset + ITEM_BATCH);
+        await tx.insert(ragDocumentItems).values(
+          slice.map((item) => ({
+            workspaceId: ctx.workspace.workspaceId,
+            documentId: doc.id,
+            lineNumber: item.lineNumber,
+            pageNumber: item.pageNumber ?? null,
+            sku: item.sku ?? null,
+            barcode: item.barcode ?? null,
+            description: sanitizeDocumentStructuralContent(
+              item.description,
+            ).slice(0, 512),
+            descriptionEs: item.descriptionEs
+              ? sanitizeDocumentStructuralContent(item.descriptionEs).slice(
+                  0,
+                  512,
+                )
+              : null,
+            quantity: item.quantity,
+            uom: item.uom ?? null,
+            bultos: item.bultos ?? null,
+            unidPerCaja: item.unidPerCaja ?? null,
+            unitPriceOriginal: item.unitPriceOriginal ?? null,
+            currency: item.currency,
+            exchangeRateToUsd: item.exchangeRateToUsd,
+            unitPriceUsd: item.unitPriceUsd ?? null,
+            lineTotalUsd: item.lineTotalUsd ?? null,
+            weightKg: item.weightKg ?? null,
+            volumeCbm: item.volumeCbm ?? null,
+            hsCode: item.hsCode ?? null,
+            confidence: item.confidence,
+            mathVerified: item.mathVerified,
+          })),
+        );
+      }
+    } catch (err) {
+      if (!isUndefinedColumnOrTablePgError(err)) {
+        throw err;
+      }
+    }
   }
 
   // Persist PII vault records with AES-256-GCM encryption in rag_pii_vault (Feature 11)

@@ -1,9 +1,31 @@
 import type { WorkBook, WorkSheet } from "xlsx";
 import { read, utils, write } from "xlsx";
 
+import { unrollMergedSheetRows } from "@cendaro/validators";
+
 /** Parse an ArrayBuffer or Uint8Array into a WorkBook */
 export function parseWorkbook(data: ArrayBuffer | Uint8Array): WorkBook {
   return read(data, { type: "array" });
+}
+
+/**
+ * Extracts a 2D string grid from a SheetJS worksheet while unrolling `!merges`
+ * (horizontal banner/category spans + vertical 2-row composite table headers).
+ */
+export function sheetToUnrolledAoa(ws: WorkSheet): string[][] {
+  const raw = utils
+    .sheet_to_json<string[]>(ws, {
+      header: 1,
+      defval: "",
+      blankrows: false,
+    })
+    .map((row) => row.map((cell) => String(cell)));
+
+  const merges = ws["!merges"];
+  if (!merges || merges.length === 0) {
+    return raw;
+  }
+  return unrollMergedSheetRows(raw, merges);
 }
 
 /** Get typed row data from the first sheet */

@@ -45,6 +45,14 @@ export const env = createEnv({
       (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
       z.string().min(1).optional(),
     ),
+    GEMINI_IMPORT_MODEL: z.preprocess(
+      (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+      z.string().min(1).optional(),
+    ),
+    GEMINI_FALLBACK_MODEL: z.preprocess(
+      (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+      z.string().min(1).optional(),
+    ),
     RAG_EMBEDDING_PROVIDER: z.enum(["gemini", "openai", "local"]).optional(),
     ENABLE_RAG_GUARDRAILS: z.enum(["true", "false"]).optional(),
     // Cloudflare Turnstile CAPTCHA server secret (F9.1). Optional in local/CI;
@@ -52,6 +60,33 @@ export const env = createEnv({
     TURNSTILE_SECRET_KEY: z.preprocess(
       (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
       z.string().min(1).optional(),
+    ),
+    // Optional transactional email provider (Resend REST API). When unset,
+    // commercial leads and notifications record `queued_no_provider` in
+    // `public.email_outbox` without failing or blocking user flows.
+    RESEND_API_KEY: z.preprocess(
+      (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+      z.string().min(1).optional(),
+    ),
+    EMAIL_FROM: z.preprocess(
+      (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+      z.string().min(3).max(256).optional(),
+    ),
+    SALES_INBOX_EMAIL: z.preprocess(
+      (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+      z.string().email().optional(),
+    ),
+    // Standard Webhooks secret (`v1,whsec_...`) for `/api/auth/hook/send-email`.
+    SUPABASE_AUTH_HOOK_SECRET: z.preprocess(
+      (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+      z.string().min(16).optional(),
+    ),
+    // Comma-separated founder/platform operator emails allowed into `/platform-admin`
+    // (commercial leads, email outbox, and 1-click Pro/Enterprise plan activation).
+    // Fails closed when unset or empty.
+    SUPER_ADMIN_EMAILS: z.preprocess(
+      (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+      z.string().min(3).max(2048).optional(),
     ),
     // Off until the workspace has fiscal numbering authorized by SENIAT.
     FISCAL_EMISSION_ENABLED: z.enum(["true", "false"]).optional(),

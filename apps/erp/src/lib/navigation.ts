@@ -124,6 +124,12 @@ export const NAV_ITEMS: NavParent[] = [
         kind: "link",
       },
       {
+        label: "Documentos IA",
+        href: "/documents",
+        roles: NAV_ROLE_RULES.documents,
+        kind: "link",
+      },
+      {
         label: "Nuevo producto",
         href: "/catalog?createProduct=true",
         roles: NAV_ROLE_RULES.createProduct,
@@ -189,6 +195,12 @@ export const NAV_ITEMS: NavParent[] = [
     label: "Canales",
     icon: "Storefront",
     children: [
+      {
+        label: "Marketing y CRM",
+        href: "/marketing",
+        roles: NAV_ROLE_RULES.campaigns,
+        kind: "link",
+      },
       {
         label: "Mercado Libre",
         href: "/marketplace",

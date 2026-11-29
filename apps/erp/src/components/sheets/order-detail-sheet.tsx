@@ -200,12 +200,32 @@ export function OrderDetailSheet({
               >
                 Cerrar
               </Button>
-              <Button asChild className="min-h-11 text-xs">
-                <Link href={`/orders/${order.id}`} onClick={onClose}>
-                  <Icons.OpenInNew className="size-4" />
-                  Abrir Detalle Completo
-                </Link>
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button variant="outline" asChild className="min-h-11 text-xs">
+                  <Link
+                    href={`/print/order/${order.id}?format=pos80`}
+                    onClick={onClose}
+                  >
+                    <Icons.Receipt className="size-4" />
+                    Ticket 80mm
+                  </Link>
+                </Button>
+                <Button variant="outline" asChild className="min-h-11 text-xs">
+                  <Link
+                    href={`/print/order/${order.id}?format=letter`}
+                    onClick={onClose}
+                  >
+                    <Icons.ReceiptLong className="size-4" />
+                    Imprimir Carta
+                  </Link>
+                </Button>
+                <Button asChild className="min-h-11 text-xs">
+                  <Link href={`/orders/${order.id}`} onClick={onClose}>
+                    <Icons.OpenInNew className="size-4" />
+                    Detalle Completo
+                  </Link>
+                </Button>
+              </div>
             </div>
           </SheetFooter>
         </div>

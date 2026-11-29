@@ -45,6 +45,9 @@ describe("Proxy Route Allowlist Security Invariants (C4)", () => {
       "/",
       "/opengraph-image",
       "/funciones",
+      "/contacto",
+      "/privacidad",
+      "/terminos",
       "/sitemap.xml",
       "/feed.xml",
       "/robots.txt",
@@ -53,10 +56,14 @@ describe("Proxy Route Allowlist Security Invariants (C4)", () => {
     ]);
   });
 
-  it("ensures PUBLIC_ROUTES_PREFIX contains only login, auth endpoints, the Sentry tunnel and feature pages", () => {
+  it("ensures PUBLIC_ROUTES_PREFIX contains only auth screens, auth/public endpoints, the Sentry tunnel and feature pages", () => {
     expect(PUBLIC_ROUTES_PREFIX).toEqual([
       "/login",
+      "/register",
+      "/forgot-password",
+      "/reset-password",
       "/api/auth",
+      "/api/public",
       "/monitoring",
       "/funciones/",
     ]);

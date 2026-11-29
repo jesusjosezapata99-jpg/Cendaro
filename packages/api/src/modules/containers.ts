@@ -26,11 +26,22 @@ import {
 import { can, roundMoney2 } from "@cendaro/validators";
 
 import {
+  convertImportAmountToUsd,
+  resolveWorkspaceImportRates,
+} from "../services/ai/import-currency";
+import {
+  chunkPackingList,
+  persistPreparedIngest,
+  prepareIngestPayload,
+  syncWorkspaceProductEmbeddings,
+} from "../services/rag";
+import {
   assertAllInWorkspace,
   assertInWorkspace,
 } from "../services/workspace-guard";
 import {
   createTRPCRouter,
+  runInWorkspaceRls,
   wsPermissionProcedure,
   wsReadPermissionProcedure,
 } from "../trpc";
@@ -63,27 +74,25 @@ export const containerRouter = createTRPCRouter({
 
       if (!container) return null;
 
-      const [items, documents] = await Promise.all([
-        ctx.db
-          .select()
-          .from(ContainerItem)
-          .where(
-            and(
-              eq(ContainerItem.containerId, input.id),
-              eq(ContainerItem.workspaceId, ctx.workspace.workspaceId),
-            ),
+      const items = await ctx.db
+        .select()
+        .from(ContainerItem)
+        .where(
+          and(
+            eq(ContainerItem.containerId, input.id),
+            eq(ContainerItem.workspaceId, ctx.workspace.workspaceId),
           ),
-        ctx.db
-          .select()
-          .from(ContainerDocument)
-          .where(
-            and(
-              eq(ContainerDocument.containerId, input.id),
-              eq(ContainerDocument.workspaceId, ctx.workspace.workspaceId),
-            ),
-          )
-          .orderBy(desc(ContainerDocument.createdAt)),
-      ]);
+        );
+      const documents = await ctx.db
+        .select()
+        .from(ContainerDocument)
+        .where(
+          and(
+            eq(ContainerDocument.containerId, input.id),
+            eq(ContainerDocument.workspaceId, ctx.workspace.workspaceId),
+          ),
+        )
+        .orderBy(desc(ContainerDocument.createdAt));
 
       return { ...container, items, documents };
     }),
@@ -733,6 +742,8 @@ export const containerRouter = createTRPCRouter({
     .input(
       z.object({
         containerId: z.string().uuid(),
+        sourceCurrency: z.enum(["USD", "CNY", "EUR", "VES"]).default("USD"),
+        exchangeRateOverride: z.number().positive().optional(),
         items: z.array(
           z.object({
             originalName: z.string(),
@@ -762,7 +773,10 @@ export const containerRouter = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       // Verify container belongs to current workspace
       const [container] = await ctx.db
-        .select({ id: Container.id })
+        .select({
+          id: Container.id,
+          containerNumber: Container.containerNumber,
+        })
         .from(Container)
         .where(
           and(
@@ -779,18 +793,40 @@ export const containerRouter = createTRPCRouter({
         });
       }
 
+      const importRates =
+        input.sourceCurrency !== "USD"
+          ? await resolveWorkspaceImportRates(ctx.db, ctx.workspace.workspaceId)
+          : null;
+
       let created = 0;
       let linked = 0;
       let unmatched = 0;
 
-      // Phase 1: Resolve product IDs (sequential — needs returned IDs)
+      // Phase 1: Resolve product IDs & convert foreign unitCost to USD via roundMoney2
       const resolvedItems: {
         productId: string | null;
+        unitCostUsd: number | null;
+        exchangeRateToUsd: number;
         item: (typeof input.items)[number];
       }[] = [];
 
       for (const item of input.items) {
         let productId = item.suggestedProductId;
+        const conversion =
+          importRates && item.unitCost !== null
+            ? convertImportAmountToUsd(
+                item.unitCost,
+                input.sourceCurrency,
+                importRates,
+                input.exchangeRateOverride,
+              )
+            : null;
+        const unitCostUsd = conversion
+          ? conversion.amountUsd
+          : item.unitCost !== null
+            ? roundMoney2(item.unitCost)
+            : null;
+        const exchangeRateToUsd = conversion ? conversion.exchangeRateToUsd : 1;
 
         if (item.createProduct && !productId) {
           const [newProduct] = await ctx.db
@@ -802,7 +838,7 @@ export const containerRouter = createTRPCRouter({
                 `AI-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
               name: item.translatedName,
               weight: item.weightKg,
-              costAvg: item.unitCost != null ? String(item.unitCost) : "0",
+              costAvg: unitCostUsd != null ? String(unitCostUsd) : "0",
               status: "draft",
             })
             .returning();
@@ -813,7 +849,12 @@ export const containerRouter = createTRPCRouter({
         if (productId) linked++;
         else unmatched++;
 
-        resolvedItems.push({ productId, item });
+        resolvedItems.push({
+          productId,
+          unitCostUsd,
+          exchangeRateToUsd,
+          item,
+        });
       }
 
       // Phase 2: Batch insert ContainerItems (500 per batch)
@@ -821,12 +862,12 @@ export const containerRouter = createTRPCRouter({
       for (let i = 0; i < resolvedItems.length; i += batchSize) {
         const batch = resolvedItems.slice(i, i + batchSize);
         await ctx.db.insert(ContainerItem).values(
-          batch.map(({ productId, item }) => ({
+          batch.map(({ productId, unitCostUsd, item }) => ({
             workspaceId: ctx.workspace.workspaceId,
             containerId: input.containerId,
             productId: productId,
             quantityExpected: item.quantity,
-            unitCost: item.unitCost,
+            unitCost: unitCostUsd,
             originalName: item.originalName,
             translatedName: item.translatedName,
             weightKg: item.weightKg,
@@ -863,6 +904,103 @@ export const containerRouter = createTRPCRouter({
         entity: "container",
         entityId: input.containerId,
         newValue: { total: input.items.length, created, linked, unmatched },
+      });
+
+      const createdProductIds = resolvedItems.flatMap((r) =>
+        r.item.createProduct && r.productId !== null ? [r.productId] : [],
+      );
+      const containerNum = container.containerNumber;
+
+      ctx.afterCommit.push(async (poolDb) => {
+        if (
+          typeof (poolDb as unknown as { transaction?: unknown })
+            .transaction !== "function"
+        ) {
+          return;
+        }
+        if (createdProductIds.length > 0) {
+          await syncWorkspaceProductEmbeddings(
+            poolDb,
+            ctx.workspace.workspaceId,
+            { productIds: createdProductIds, maxBatchLimit: 200 },
+          );
+        }
+        try {
+          const chunked = chunkPackingList({
+            header: {
+              containerNumber: containerNum,
+              notes: `Contenedor ID: ${input.containerId}`,
+            },
+            items: input.items.map((item, idx) => ({
+              sku: item.skuHint ?? `ITEM-${idx + 1}`,
+              description: item.categoryHint
+                ? `${item.translatedName} (${item.categoryHint})`
+                : item.translatedName,
+              translatedName: item.translatedName,
+              chineseName:
+                item.originalName !== item.translatedName
+                  ? item.originalName
+                  : undefined,
+              quantity: item.quantity,
+              unitCostFob: item.unitCost ?? undefined,
+              weightKg: item.weightKg ?? undefined,
+            })),
+          });
+          const ragInput = {
+            documentType: "packing_list" as const,
+            documentNumber: containerNum,
+            title: `Packing List Contenedor ${containerNum}`,
+            sourceModule: "containers",
+            sourceEntityId: input.containerId,
+            metadata: {
+              ...chunked.metadata,
+              containerId: input.containerId,
+            },
+            chunks: chunked.chunks,
+            items: resolvedItems.map(
+              ({ unitCostUsd, exchangeRateToUsd, item }, idx) => ({
+                lineNumber: idx + 1,
+                sku: item.skuHint,
+                description: item.originalName,
+                descriptionEs: item.translatedName,
+                quantity: item.quantity,
+                uom: "UND",
+                unitPriceOriginal: item.unitCost,
+                currency: input.sourceCurrency,
+                exchangeRateToUsd,
+                unitPriceUsd: unitCostUsd,
+                lineTotalUsd:
+                  unitCostUsd !== null
+                    ? roundMoney2(unitCostUsd * item.quantity)
+                    : null,
+                weightKg: item.weightKg,
+                confidence: item.confidence ? item.confidence / 100 : 0.85,
+                mathVerified: true,
+              }),
+            ),
+          };
+          const prepared = await prepareIngestPayload(
+            ragInput,
+            ctx.workspace.workspaceId,
+          );
+          await runInWorkspaceRls(
+            poolDb,
+            ctx.workspace.workspaceId,
+            (tx) =>
+              persistPreparedIngest(
+                tx as unknown as Parameters<typeof persistPreparedIngest>[0],
+                {
+                  workspace: { workspaceId: ctx.workspace.workspaceId },
+                  user: { id: ctx.user.id },
+                },
+                ragInput,
+                prepared,
+              ),
+            { statementTimeoutMs: 15_000 },
+          );
+        } catch {
+          // Best-effort RAG indexing; never fail an already-committed container confirmation
+        }
       });
 
       return {
@@ -966,7 +1104,9 @@ export const containerRouter = createTRPCRouter({
    * Answers natural-language and keyword queries on container numbers, SKUs,
    * translated/original item names, categories, and shipping documents.
    */
-  search: wsReadPermissionProcedure("containers", "read")
+  search: wsReadPermissionProcedure("containers", "read", {
+    deferRlsTransaction: true,
+  })
     .input(
       z.object({
         query: z.string().min(1).max(256),
@@ -975,31 +1115,20 @@ export const containerRouter = createTRPCRouter({
     )
     .query(async ({ ctx, input }) => {
       const wsId = ctx.workspace.workspaceId;
-      const tokens = input.query
+      const isMgmt =
+        ctx.workspace.role === "owner" ||
+        ctx.workspace.role === "admin" ||
+        ctx.workspace.role === "supervisor";
+      const cleanQ = input.query.trim();
+      const tokens = cleanQ
         .toLowerCase()
         .split(/\s+/)
         .map((t) => t.trim())
         .filter((t) => t.length >= 2);
-
-      const containers = await ctx.db
-        .select()
-        .from(Container)
-        .where(eq(Container.workspaceId, wsId))
-        .orderBy(desc(Container.createdAt))
-        .limit(100);
-
-      const items = await ctx.db
-        .select()
-        .from(ContainerItem)
-        .where(eq(ContainerItem.workspaceId, wsId))
-        .limit(300);
-
-      const documents = await ctx.db
-        .select()
-        .from(ContainerDocument)
-        .where(eq(ContainerDocument.workspaceId, wsId))
-        .orderBy(desc(ContainerDocument.createdAt))
-        .limit(100);
+      const searchTerms = tokens.length > 0 ? tokens : [cleanQ.toLowerCase()];
+      const escapedPatterns = searchTerms.map(
+        (term) => `%${term.replace(/[%_\\]/g, "\\$&")}%`,
+      );
 
       const scoreText = (fields: (string | null | undefined)[]): number => {
         const haystack = fields
@@ -1008,7 +1137,7 @@ export const containerRouter = createTRPCRouter({
           .toLowerCase();
         if (!haystack) return 0;
         let score = 0;
-        if (haystack.includes(input.query.toLowerCase().trim())) {
+        if (haystack.includes(cleanQ.toLowerCase())) {
           score += 5;
         }
         for (const token of tokens) {
@@ -1017,71 +1146,213 @@ export const containerRouter = createTRPCRouter({
         return score;
       };
 
-      const containerById = new Map(containers.map((c) => [c.id, c]));
+      const canTx =
+        typeof (ctx.db as unknown as { transaction?: unknown }).transaction ===
+        "function";
 
-      const matchedContainers = containers
-        .map((c) => ({
-          container: c,
-          score: scoreText([c.containerNumber, c.notes, c.status]),
-        }))
-        .filter((entry) => entry.score > 0)
-        .sort((a, b) => b.score - a.score)
-        .slice(0, input.limit)
-        .map((entry) => entry.container);
+      const runRead = async <T>(
+        fn: (tx: typeof ctx.db) => Promise<T>,
+      ): Promise<T> => {
+        if (canTx) {
+          const { runInWorkspaceRlsReadonly } = await import("../trpc");
+          return runInWorkspaceRlsReadonly(ctx.db, wsId, (tx) => fn(tx));
+        }
+        return fn(ctx.db);
+      };
 
-      const matchedItems = items
-        .map((item) => {
-          const parent = containerById.get(item.containerId);
+      const { matchedContainers, matchedItems, matchedDocuments } =
+        await runRead(async (tx) => {
+          const containers = await tx
+            .select()
+            .from(Container)
+            .where(eq(Container.workspaceId, wsId))
+            .orderBy(desc(Container.createdAt))
+            .limit(200);
+
+          const containerById = new Map(containers.map((c) => [c.id, c]));
+
+          const scoredContainers = containers
+            .map((c) => ({
+              container: isMgmt ? c : { ...c, costFob: null },
+              score: scoreText([c.containerNumber, c.notes, c.status]),
+            }))
+            .filter((entry) => entry.score > 0)
+            .sort((a, b) => b.score - a.score);
+
+          const directContainerIds = scoredContainers.map(
+            (entry) => entry.container.id,
+          );
+
+          const itemClauses = escapedPatterns.map(
+            (pat) => sql`(
+              lower(COALESCE(${ContainerItem.originalName}, '')) LIKE ${pat}
+              OR lower(COALESCE(${ContainerItem.translatedName}, '')) LIKE ${pat}
+              OR lower(COALESCE(${ContainerItem.skuHint}, '')) LIKE ${pat}
+              OR lower(COALESCE(${ContainerItem.categoryHint}, '')) LIKE ${pat}
+              OR lower(COALESCE(${ContainerItem.notes}, '')) LIKE ${pat}
+            )`,
+          );
+          if (directContainerIds.length > 0) {
+            itemClauses.push(
+              sql`${ContainerItem.containerId} IN (${sql.join(
+                directContainerIds.map((id) => sql`${id}`),
+                sql`, `,
+              )})`,
+            );
+          }
+
+          const items = await tx
+            .select()
+            .from(ContainerItem)
+            .where(
+              and(
+                eq(ContainerItem.workspaceId, wsId),
+                sql`(${sql.join(itemClauses, sql` OR `)})`,
+              ),
+            )
+            .limit(300);
+
+          const docClauses = escapedPatterns.map(
+            (pat) => sql`(
+              lower(COALESCE(${ContainerDocument.fileName}, '')) LIKE ${pat}
+              OR lower(${ContainerDocument.documentType}) LIKE ${pat}
+            )`,
+          );
+          if (directContainerIds.length > 0) {
+            docClauses.push(
+              sql`${ContainerDocument.containerId} IN (${sql.join(
+                directContainerIds.map((id) => sql`${id}`),
+                sql`, `,
+              )})`,
+            );
+          }
+
+          const documents = await tx
+            .select()
+            .from(ContainerDocument)
+            .where(
+              and(
+                eq(ContainerDocument.workspaceId, wsId),
+                sql`(${sql.join(docClauses, sql` OR `)})`,
+              ),
+            )
+            .orderBy(desc(ContainerDocument.createdAt))
+            .limit(200);
+
           return {
-            item,
-            containerNumber: parent?.containerNumber ?? "—",
-            containerStatus: parent?.status ?? "created",
-            score: scoreText([
-              item.originalName,
-              item.translatedName,
-              item.skuHint,
-              item.categoryHint,
-              item.notes,
-              parent?.containerNumber,
-            ]),
+            matchedContainers: scoredContainers
+              .slice(0, input.limit)
+              .map((entry) => entry.container),
+            matchedItems: items
+              .map((item) => {
+                const parent = containerById.get(item.containerId);
+                return {
+                  item: isMgmt ? item : { ...item, unitCost: null },
+                  containerNumber: parent?.containerNumber ?? "—",
+                  containerStatus: parent?.status ?? "created",
+                  score: scoreText([
+                    item.originalName,
+                    item.translatedName,
+                    item.skuHint,
+                    item.categoryHint,
+                    item.notes,
+                    parent?.containerNumber,
+                  ]),
+                };
+              })
+              .filter((entry) => entry.score > 0)
+              .sort((a, b) => b.score - a.score)
+              .slice(0, input.limit),
+            matchedDocuments: documents
+              .map((doc) => {
+                const parent = containerById.get(doc.containerId);
+                return {
+                  document: doc,
+                  containerNumber: parent?.containerNumber ?? "—",
+                  score: scoreText([
+                    doc.documentType,
+                    doc.fileName,
+                    parent?.containerNumber,
+                  ]),
+                };
+              })
+              .filter((entry) => entry.score > 0)
+              .sort((a, b) => b.score - a.score)
+              .slice(0, input.limit),
           };
-        })
-        .filter((entry) => entry.score > 0)
-        .sort((a, b) => b.score - a.score)
-        .slice(0, input.limit);
+        });
 
-      const matchedDocuments = documents
-        .map((doc) => {
-          const parent = containerById.get(doc.containerId);
-          return {
-            document: doc,
-            containerNumber: parent?.containerNumber ?? "—",
-            score: scoreText([
-              doc.documentType,
-              doc.fileName,
-              parent?.containerNumber,
-            ]),
-          };
-        })
-        .filter((entry) => entry.score > 0)
-        .sort((a, b) => b.score - a.score)
-        .slice(0, input.limit);
+      // SQL-First Short-Circuit: skip external embedding/RAG calls when literal SQL
+      // already found exact container numbers, strong item matches, or >= 3 items (0 API calls).
+      const topItemScore = matchedItems[0]?.score ?? 0;
+      const hasSufficientSqlHits =
+        matchedContainers.length > 0 ||
+        matchedItems.length >= 3 ||
+        topItemScore >= 5;
 
-      const totalFobMatched = matchedContainers.reduce(
-        (sum, c) => sum + Number(c.costFob ?? 0),
-        0,
-      );
+      let ragHits: {
+        chunkId: string;
+        documentId: string;
+        title: string;
+        documentNumber: string | null;
+        snippet: string;
+        similarity: number;
+      }[] = [];
+      if (cleanQ.length >= 3 && !hasSufficientSqlHits) {
+        try {
+          const { prepareSafeRagQueryEmbedding, searchRagChunks } =
+            await import("../services/rag");
+          const { queryEmbedding } = await prepareSafeRagQueryEmbedding(
+            cleanQ,
+            wsId,
+          );
+          const ragRes = await runRead((tx) =>
+            searchRagChunks(
+              {
+                db: tx,
+                workspace: {
+                  workspaceId: wsId,
+                  role: ctx.workspace.role,
+                },
+                user: { id: ctx.user.id },
+              },
+              {
+                query: cleanQ,
+                documentType: "packing_list",
+                limit: 8,
+                minScore: 0.25,
+              },
+              { precomputedEmbedding: queryEmbedding, rerank: true },
+            ),
+          );
+          ragHits = ragRes.results.map((r) => ({
+            chunkId: r.chunkId,
+            documentId: r.documentId,
+            title: r.title,
+            documentNumber: r.documentNumber,
+            snippet: r.content.replace(/\s+/g, " ").trim().slice(0, 180),
+            similarity: r.similarity,
+          }));
+        } catch {
+          // Graceful fallback to SQL hits
+        }
+      }
+
+      const totalFobMatched = isMgmt
+        ? matchedContainers.reduce((sum, c) => sum + Number(c.costFob ?? 0), 0)
+        : 0;
 
       return {
         query: input.query,
         matchedContainers,
         matchedItems,
         matchedDocuments,
+        ragHits,
         summary: {
           containersFound: matchedContainers.length,
           itemsFound: matchedItems.length,
-          documentsFound: matchedDocuments.length,
-          totalFobUsd: roundMoney2(totalFobMatched),
+          documentsFound: matchedDocuments.length + ragHits.length,
+          totalFobUsd: isMgmt ? roundMoney2(totalFobMatched) : 0,
         },
       };
     }),

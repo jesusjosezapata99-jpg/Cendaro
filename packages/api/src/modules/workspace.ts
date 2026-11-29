@@ -8,21 +8,40 @@ import { TRPCError } from "@trpc/server";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod/v4";
 
+import { getDb } from "@cendaro/db/client";
 import {
+  AccountReceivable,
+  Customer,
   erpModuleEnum,
+  Payment,
   PricingRule,
+  Product,
+  ProductPrice,
+  SalesOrder,
+  StockLedger,
   UserProfile,
+  Warehouse,
   Workspace,
   WorkspaceMember,
   WorkspaceModule,
   WorkspaceProfile,
   WorkspaceQuota,
 } from "@cendaro/db/schema";
-import { STARTER_MODULES, STARTER_QUOTA } from "@cendaro/validators";
+import {
+  bootstrapFirstWorkspaceSchema,
+  requestPlanUpgradeSchema,
+  STARTER_MODULES,
+  STARTER_QUOTA,
+} from "@cendaro/validators";
 
 import { revokeSessionsIfAccessLost } from "../services/auth-admin";
 import {
+  provisionInitialStarterWorkspace,
+  recordCommercialLead,
+} from "../services/onboarding";
+import {
   createTRPCRouter,
+  evictWorkspaceModuleCache,
   memberReadProcedure,
   selfProcedure,
   wsPermissionProcedure,
@@ -535,6 +554,8 @@ export const workspaceRouter = createTRPCRouter({
           );
       }
 
+      evictWorkspaceModuleCache(ws.workspaceId, input.module);
+
       await logAudit(ctx.db, ctx.user, {
         workspaceId: ws.workspaceId,
         action: "workspace.module_toggle",
@@ -856,4 +877,330 @@ export const workspaceRouter = createTRPCRouter({
 
       return { success: true };
     }),
+
+  /**
+   * Self-serve initial workspace bootstrap for authenticated users with zero
+   * active memberships. Strictly hardcoded to `plan: "starter"` (`STARTER_MODULES`
+   * + `STARTER_QUOTA`) and serialized with `pg_advisory_xact_lock` so retries
+   * return the existing workspace idempotently.
+   */
+  bootstrapFirstWorkspace: selfProcedure
+    .input(bootstrapFirstWorkspaceSchema)
+    .mutation(async ({ ctx, input }) => {
+      if (!ctx.user.email) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "Tu cuenta requiere un correo electrónico verificado",
+        });
+      }
+
+      const [profile] = await ctx.db
+        .select({ fullName: UserProfile.fullName, status: UserProfile.status })
+        .from(UserProfile)
+        .where(eq(UserProfile.id, ctx.user.id))
+        .limit(1);
+
+      if (profile && profile.status !== "active") {
+        throw new TRPCError({
+          code: "FORBIDDEN",
+          message: "Tu cuenta se encuentra suspendida o inactiva",
+        });
+      }
+
+      return await provisionInitialStarterWorkspace(ctx.db, {
+        userId: ctx.user.id,
+        email: ctx.user.email,
+        fullName: profile?.fullName,
+        companyName: input.companyName,
+        rif: input.rif,
+        phone: input.phone,
+        warehouseName: input.warehouseName,
+      });
+    }),
+
+  /**
+   * Records an in-app commercial upgrade request (Starter -> Pro / Enterprise)
+   * into `public.commercial_lead` (via pooled `postgres`, since `commercial_lead`
+   * is default-deny for `app_user`) and appends a WORM `audit_log` entry.
+   */
+  requestPlanUpgrade: wsPermissionProcedure("settings", "update")
+    .input(requestPlanUpgradeSchema)
+    .mutation(async ({ ctx, input }) => {
+      const ws = ctx.workspace;
+
+      const [workspace] = await ctx.db
+        .select({
+          id: Workspace.id,
+          name: Workspace.name,
+          plan: Workspace.plan,
+        })
+        .from(Workspace)
+        .where(eq(Workspace.id, ws.workspaceId))
+        .limit(1);
+
+      if (!workspace) {
+        throw new TRPCError({
+          code: "NOT_FOUND",
+          message: "Workspace no encontrado",
+        });
+      }
+
+      const [wsProfile] = await ctx.db
+        .select({
+          taxId: WorkspaceProfile.taxId,
+          phone: WorkspaceProfile.phone,
+          supportEmail: WorkspaceProfile.supportEmail,
+        })
+        .from(WorkspaceProfile)
+        .where(eq(WorkspaceProfile.workspaceId, ws.workspaceId))
+        .limit(1);
+
+      const [userProfile] = await ctx.db
+        .select({
+          fullName: UserProfile.fullName,
+          email: UserProfile.email,
+          phone: UserProfile.phone,
+        })
+        .from(UserProfile)
+        .where(eq(UserProfile.id, ctx.user.id))
+        .limit(1);
+
+      const contactEmail =
+        ctx.user.email ??
+        userProfile?.email ??
+        wsProfile?.supportEmail ??
+        "sin-correo@cendaro.local";
+
+      const leadResult = await recordCommercialLead(getDb(), {
+        intent: "workspace_upgrade",
+        fullName: userProfile?.fullName ?? ctx.user.email ?? "Propietario",
+        email: contactEmail,
+        phone: input.phone ?? userProfile?.phone ?? wsProfile?.phone ?? null,
+        companyName: workspace.name,
+        rif: wsProfile?.taxId ?? null,
+        teamSize: input.teamSize ?? null,
+        approxSkus: input.approxSkus ?? null,
+        message:
+          input.message ??
+          `Solicitud de activación a plan ${input.targetPlan.toUpperCase()} desde workspace actual (${workspace.plan}).`,
+        sourcePath: "/settings",
+        sourceContext: `Upgrade a ${input.targetPlan === "pro" ? "Plan Pro" : "Plan Empresa"}`,
+        workspaceId: ws.workspaceId,
+        userId: ctx.user.id,
+      });
+
+      await logAudit(ctx.db, ctx.user, {
+        workspaceId: ws.workspaceId,
+        action: "workspace.upgrade_requested",
+        entity: "workspace",
+        entityId: ws.workspaceId,
+        newValue: {
+          currentPlan: workspace.plan,
+          targetPlan: input.targetPlan,
+          leadId: leadResult.leadId,
+        },
+      });
+
+      return {
+        leadId: leadResult.leadId,
+        targetPlan: input.targetPlan,
+      };
+    }),
+
+  /**
+   * 1-Click Full Company Data Export ("Sin permanencia" commitment).
+   * Restricted strictly to the workspace `owner` (`workspace_member.role === "owner"`).
+   * Queries all operational tables sequentially inside the RLS transaction and
+   * appends an immutable WORM `audit_log` entry (`workspace.full_data_exported`).
+   */
+  exportFullCompanyData: wsPermissionProcedure("settings", "export").mutation(
+    async ({ ctx }) => {
+      const ws = ctx.workspace;
+
+      if (ws.role !== "owner") {
+        throw new TRPCError({
+          code: "FORBIDDEN",
+          message:
+            "Solo el propietario de la empresa puede descargar el respaldo integral de datos.",
+        });
+      }
+
+      const [workspace] = await ctx.db
+        .select()
+        .from(Workspace)
+        .where(eq(Workspace.id, ws.workspaceId))
+        .limit(1);
+
+      if (!workspace) {
+        throw new TRPCError({
+          code: "NOT_FOUND",
+          message: "Workspace no encontrado",
+        });
+      }
+
+      const [wsProfile] = await ctx.db
+        .select()
+        .from(WorkspaceProfile)
+        .where(eq(WorkspaceProfile.workspaceId, ws.workspaceId))
+        .limit(1);
+
+      const products = await ctx.db
+        .select({
+          sku: Product.sku,
+          barcode: Product.barcode,
+          name: Product.name,
+          baseUom: Product.baseUom,
+          sellingUnit: Product.sellingUnit,
+          unitsPerBox: Product.unitsPerBox,
+          costAvg: Product.costAvg,
+          status: Product.status,
+          createdAt: Product.createdAt,
+        })
+        .from(Product)
+        .where(eq(Product.workspaceId, ws.workspaceId))
+        .orderBy(Product.sku)
+        .limit(10_000);
+
+      const prices = await ctx.db
+        .select({
+          sku: Product.sku,
+          priceType: ProductPrice.priceType,
+          amountUsd: ProductPrice.amountUsd,
+          amountBs: ProductPrice.amountBs,
+          updatedAt: ProductPrice.updatedAt,
+        })
+        .from(ProductPrice)
+        .innerJoin(Product, eq(Product.id, ProductPrice.productId))
+        .where(eq(ProductPrice.workspaceId, ws.workspaceId))
+        .limit(20_000);
+
+      const stock = await ctx.db
+        .select({
+          warehouseName: Warehouse.name,
+          warehouseType: Warehouse.type,
+          sku: Product.sku,
+          productName: Product.name,
+          quantity: StockLedger.quantity,
+          isLocked: StockLedger.isLocked,
+          updatedAt: StockLedger.updatedAt,
+        })
+        .from(StockLedger)
+        .innerJoin(Warehouse, eq(Warehouse.id, StockLedger.warehouseId))
+        .innerJoin(Product, eq(Product.id, StockLedger.productId))
+        .where(eq(StockLedger.workspaceId, ws.workspaceId))
+        .limit(20_000);
+
+      const customers = await ctx.db
+        .select({
+          name: Customer.name,
+          legalName: Customer.legalName,
+          identification: Customer.identification,
+          customerType: Customer.customerType,
+          phone: Customer.phone,
+          email: Customer.email,
+          address: Customer.address,
+          creditLimit: Customer.creditLimit,
+          creditDays: Customer.creditDays,
+          balance: Customer.balance,
+          createdAt: Customer.createdAt,
+        })
+        .from(Customer)
+        .where(eq(Customer.workspaceId, ws.workspaceId))
+        .orderBy(Customer.name)
+        .limit(10_000);
+
+      const orders = await ctx.db
+        .select({
+          orderNumber: SalesOrder.orderNumber,
+          customerName: Customer.name,
+          customerIdDoc: Customer.identification,
+          channel: SalesOrder.channel,
+          status: SalesOrder.status,
+          subtotal: SalesOrder.subtotal,
+          discount: SalesOrder.discount,
+          total: SalesOrder.total,
+          totalPaid: SalesOrder.totalPaid,
+          notes: SalesOrder.notes,
+          createdAt: SalesOrder.createdAt,
+        })
+        .from(SalesOrder)
+        .leftJoin(Customer, eq(Customer.id, SalesOrder.customerId))
+        .where(eq(SalesOrder.workspaceId, ws.workspaceId))
+        .orderBy(desc(SalesOrder.createdAt))
+        .limit(10_000);
+
+      const payments = await ctx.db
+        .select({
+          orderNumber: SalesOrder.orderNumber,
+          method: Payment.method,
+          amount: Payment.amount,
+          reference: Payment.reference,
+          bankName: Payment.bankName,
+          payerName: Payment.payerName,
+          payerIdDoc: Payment.payerIdDoc,
+          isValidated: Payment.isValidated,
+          createdAt: Payment.createdAt,
+        })
+        .from(Payment)
+        .leftJoin(SalesOrder, eq(SalesOrder.id, Payment.orderId))
+        .where(eq(Payment.workspaceId, ws.workspaceId))
+        .orderBy(desc(Payment.createdAt))
+        .limit(10_000);
+
+      const receivables = await ctx.db
+        .select({
+          customerName: Customer.name,
+          customerIdDoc: Customer.identification,
+          totalAmount: AccountReceivable.totalAmount,
+          paidAmount: AccountReceivable.paidAmount,
+          balance: AccountReceivable.balance,
+          status: AccountReceivable.status,
+          dueDate: AccountReceivable.dueDate,
+          createdAt: AccountReceivable.createdAt,
+        })
+        .from(AccountReceivable)
+        .leftJoin(Customer, eq(Customer.id, AccountReceivable.customerId))
+        .where(eq(AccountReceivable.workspaceId, ws.workspaceId))
+        .orderBy(desc(AccountReceivable.createdAt))
+        .limit(10_000);
+
+      await logAudit(ctx.db, ctx.user, {
+        workspaceId: ws.workspaceId,
+        action: "workspace.full_data_exported",
+        entity: "workspace",
+        entityId: ws.workspaceId,
+        newValue: {
+          productsCount: products.length,
+          stockRowsCount: stock.length,
+          customersCount: customers.length,
+          ordersCount: orders.length,
+          paymentsCount: payments.length,
+          receivablesCount: receivables.length,
+        },
+      });
+
+      return {
+        exportedAt: new Date().toISOString(),
+        company: {
+          name: workspace.name,
+          slug: workspace.slug,
+          plan: workspace.plan,
+          legalName: wsProfile?.legalName ?? "",
+          taxId: wsProfile?.taxId ?? "",
+          addressLine: wsProfile?.addressLine ?? "",
+          city: wsProfile?.city ?? "",
+          state: wsProfile?.state ?? "",
+          phone: wsProfile?.phone ?? "",
+          supportEmail: wsProfile?.supportEmail ?? "",
+        },
+        products,
+        prices,
+        stock,
+        customers,
+        orders,
+        payments,
+        receivables,
+      };
+    },
+  ),
 });

@@ -348,6 +348,29 @@ export const fiscalRouter = createTRPCRouter({
         },
       });
 
+      if (created) {
+        ctx.afterCommit.push(async (poolDb) => {
+          try {
+            const { ingestRawDocument } = await import("../services/rag");
+            await ingestRawDocument(
+              {
+                db: poolDb,
+                workspace: { workspaceId: wsId },
+                user: { id: ctx.user.id },
+              },
+              {
+                documentType: "fiscal_invoice",
+                documentNumber: fiscalInvoiceNumber,
+                title: `Documento Fiscal ${fiscalInvoiceNumber} (${input.buyerLegalName})`,
+                rawText: `Factura Fiscal SENIAT: ${fiscalInvoiceNumber}\nN° de Control: ${controlNumber}\nCliente: ${input.buyerLegalName} | RIF: ${input.buyerRif}\nTotal USD: $${breakdown.totalUsd.toFixed(2)} | Total Bs: ${breakdown.totalVes.toFixed(2)} | Tasa BCV: ${exchangeRateBcv}`,
+              },
+            );
+          } catch {
+            // Non-blocking RAG auto-indexing
+          }
+        });
+      }
+
       return created;
     }),
 
@@ -640,6 +663,7 @@ export const fiscalRouter = createTRPCRouter({
         entityId: created?.id,
         newValue: { rif: input.rif, legalName: input.legalName },
       });
+
       return created;
     }),
 
@@ -742,6 +766,7 @@ export const fiscalRouter = createTRPCRouter({
         entityId: created?.id,
         newValue: { code: input.code, name: input.name },
       });
+
       return created;
     }),
 });

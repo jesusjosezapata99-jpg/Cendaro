@@ -83,9 +83,25 @@ export function Footer() {
 
         <nav aria-labelledby="pie-contacto">
           <h2 id="pie-contacto" className="text-sm font-medium">
-            Contacto
+            Contacto y acceso
           </h2>
           <ul className="mt-4 flex flex-col gap-3 text-sm">
+            <li>
+              <Link
+                href="/contacto?origen=Pie%20de%20p%C3%A1gina"
+                className="text-muted-foreground hover:text-foreground transition-colors duration-(--motion-micro)"
+              >
+                Hablar con ventas
+              </Link>
+            </li>
+            <li>
+              <Link
+                href="/register?plan=starter"
+                className="text-muted-foreground hover:text-foreground transition-colors duration-(--motion-micro)"
+              >
+                Crear cuenta Starter
+              </Link>
+            </li>
             {whatsapp ? (
               <li>
                 <a
@@ -121,10 +137,24 @@ export function Footer() {
       </div>
 
       <div className="safe-pb mx-auto mt-16 max-w-7xl px-4 sm:px-6">
-        <div className="border-border flex items-center justify-between gap-4 border-t py-4">
-          <p className="text-muted-foreground text-sm">
-            © 2026 Cendaro. Todos los derechos reservados.
-          </p>
+        <div className="border-border flex flex-wrap items-center justify-between gap-4 border-t py-4">
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
+            <p className="text-muted-foreground">
+              © 2026 Cendaro. Todos los derechos reservados.
+            </p>
+            <Link
+              href="/privacidad"
+              className="text-muted-foreground hover:text-foreground transition-colors duration-(--motion-micro)"
+            >
+              Privacidad
+            </Link>
+            <Link
+              href="/terminos"
+              className="text-muted-foreground hover:text-foreground transition-colors duration-(--motion-micro)"
+            >
+              Términos
+            </Link>
+          </div>
           <ThemeToggle className="-mr-3" />
         </div>
       </div>

@@ -44,6 +44,22 @@ const DEFAULT_MODULES: {
     defaultOn: true,
   },
   {
+    key: "documents",
+    name: "Centro de Documentos IA (RAG)",
+    icon: "Description",
+    description:
+      "Ingesta multimodal de facturas, B/L, listas e inventario con consulta verificable",
+    defaultOn: true,
+  },
+  {
+    key: "campaigns",
+    name: "Inteligencia de Marketing & CRM",
+    icon: "Analytics",
+    description:
+      "Matriz RFM, radar de reposición, activación de contenedores y campañas internas",
+    defaultOn: true,
+  },
+  {
     key: "pricing",
     name: "Motor de Precios & Repricing",
     icon: "Sell",
@@ -102,6 +118,12 @@ export default function SettingsClient() {
   const { data: pendingInvitations, refetch: refetchInvitations } = useQuery(
     trpc.workspace.invitations.queryOptions(),
   );
+
+  const { data: platformAccess } = useQuery(
+    trpc.platformAdmin.accessStatus.queryOptions(),
+  );
+
+  const [exportingFullBackup, setExportingFullBackup] = useState(false);
 
   // Multi-Legal Entity & Multi-Branch (F11.2)
   const { data: legalEntities, refetch: refetchLegalEntities } = useQuery(
@@ -166,6 +188,14 @@ export default function SettingsClient() {
   // Feedback states
   const [orgSaved, setOrgSaved] = useState(false);
   const [pricingSaved, setPricingSaved] = useState(false);
+  const [upgradeTargetPlan, setUpgradeTargetPlan] = useState<
+    "pro" | "enterprise"
+  >("pro");
+  const [upgradePhone, setUpgradePhone] = useState("");
+  const [upgradeNote, setUpgradeNote] = useState("");
+  const [upgradeRequestedId, setUpgradeRequestedId] = useState<string | null>(
+    null,
+  );
 
   // Initialize data
   useEffect(() => {
@@ -278,6 +308,183 @@ export default function SettingsClient() {
     }),
   );
 
+  const requestPlanUpgradeMutation = useMutation(
+    trpc.workspace.requestPlanUpgrade.mutationOptions({
+      onSuccess: (res) => {
+        setUpgradeRequestedId(res.leadId);
+        setUpgradeNote("");
+        toast.success(
+          "Solicitud comercial registrada. Nuestro equipo te contactará pronto.",
+        );
+      },
+      onError: (err) => {
+        toast.error(err.message || "No se pudo enviar la solicitud de plan");
+      },
+    }),
+  );
+
+  const exportFullCompanyDataMutation = useMutation(
+    trpc.workspace.exportFullCompanyData.mutationOptions(),
+  );
+
+  const handleExportFullBackup = async () => {
+    setExportingFullBackup(true);
+    try {
+      const payload = await exportFullCompanyDataMutation.mutateAsync();
+      const { autoFitColumns, buildMultiSheetWorkbook, workbookToBuffer } =
+        await import("~/lib/xlsx/workbook");
+
+      const priceMap = new Map<
+        string,
+        { store?: number; wholesale?: number }
+      >();
+      for (const p of payload.prices) {
+        const entry = priceMap.get(p.sku) ?? {};
+        if (p.priceType === "store") entry.store = Number(p.amountUsd);
+        if (p.priceType === "wholesale") entry.wholesale = Number(p.amountUsd);
+        priceMap.set(p.sku, entry);
+      }
+
+      const sheets: { name: string; rows: object[] }[] = [
+        {
+          name: "Empresa",
+          rows: [
+            {
+              NombreComercial: payload.company.name,
+              Slug: payload.company.slug,
+              PlanActual: payload.company.plan.toUpperCase(),
+              RazonSocial: payload.company.legalName,
+              RIF: payload.company.taxId,
+              Telefono: payload.company.phone,
+              CorreoSoporte: payload.company.supportEmail,
+              Direccion: payload.company.addressLine,
+              Ciudad: payload.company.city,
+              Estado: payload.company.state,
+              FechaExportacion: payload.exportedAt,
+            },
+          ],
+        },
+        {
+          name: "Productos",
+          rows: payload.products.map((prod) => ({
+            SKU: prod.sku,
+            CodigoBarras: prod.barcode ?? "",
+            Nombre: prod.name,
+            UnidadBase: prod.baseUom,
+            UnidadVenta: prod.sellingUnit,
+            UnidadesPorCaja: prod.unitsPerBox ?? "",
+            CostoPromedioUSD: Number(prod.costAvg ?? 0),
+            PrecioTiendaUSD: priceMap.get(prod.sku)?.store ?? "",
+            PrecioMayorUSD: priceMap.get(prod.sku)?.wholesale ?? "",
+            Estado: prod.status,
+            FechaAlta: new Date(prod.createdAt).toISOString().slice(0, 10),
+          })),
+        },
+        {
+          name: "Inventario",
+          rows: payload.stock.map((inv) => ({
+            Almacen: inv.warehouseName,
+            TipoAlmacen: inv.warehouseType,
+            SKU: inv.sku,
+            Producto: inv.productName,
+            Existencia: inv.quantity,
+            Bloqueado: inv.isLocked ? "SI" : "NO",
+            Actualizado: new Date(inv.updatedAt).toISOString(),
+          })),
+        },
+        {
+          name: "Clientes",
+          rows: payload.customers.map((cust) => ({
+            Nombre: cust.name,
+            RazonSocial: cust.legalName ?? "",
+            Identificacion: cust.identification ?? "",
+            Tipo: cust.customerType,
+            Telefono: cust.phone ?? "",
+            Correo: cust.email ?? "",
+            Direccion: cust.address ?? "",
+            LimiteCreditoUSD: Number(cust.creditLimit ?? 0),
+            DiasCredito: cust.creditDays ?? 0,
+            SaldoPendienteUSD: Number(cust.balance ?? 0),
+          })),
+        },
+        {
+          name: "Pedidos",
+          rows: payload.orders.map((ord) => ({
+            NumeroOrden: ord.orderNumber,
+            Cliente: ord.customerName ?? "Consumidor Final",
+            Identificacion: ord.customerIdDoc ?? "",
+            Canal: ord.channel,
+            Estado: ord.status,
+            SubtotalUSD: Number(ord.subtotal),
+            DescuentoUSD: Number(ord.discount ?? 0),
+            TotalUSD: Number(ord.total),
+            TotalPagadoUSD: Number(ord.totalPaid ?? 0),
+            Fecha: new Date(ord.createdAt).toISOString(),
+          })),
+        },
+        {
+          name: "Pagos",
+          rows: payload.payments.map((pay) => ({
+            NumeroOrden: pay.orderNumber ?? "",
+            Metodo: pay.method,
+            MontoUSD: Number(pay.amount),
+            Referencia: pay.reference ?? "",
+            Banco: pay.bankName ?? "",
+            Pagador: pay.payerName ?? "",
+            DocumentoPagador: pay.payerIdDoc ?? "",
+            Validado: pay.isValidated ? "SI" : "NO",
+            Fecha: new Date(pay.createdAt).toISOString(),
+          })),
+        },
+        {
+          name: "CuentasPorCobrar",
+          rows: payload.receivables.map((ar) => ({
+            Cliente: ar.customerName ?? "",
+            Identificacion: ar.customerIdDoc ?? "",
+            MontoTotalUSD: Number(ar.totalAmount),
+            AbonadoUSD: Number(ar.paidAmount),
+            SaldoUSD: Number(ar.balance),
+            Estado: ar.status,
+            Vencimiento: new Date(ar.dueDate).toISOString().slice(0, 10),
+          })),
+        },
+      ];
+
+      const wb = buildMultiSheetWorkbook(sheets);
+
+      for (const sheet of sheets) {
+        const ws = wb.Sheets[sheet.name];
+        if (ws && sheet.rows.length > 0) {
+          autoFitColumns(ws, sheet.rows);
+        }
+      }
+
+      const buffer = workbookToBuffer(wb);
+      const blob = new Blob([buffer as unknown as BlobPart], {
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      });
+      const url = URL.createObjectURL(blob);
+      const dateStr = new Date().toISOString().slice(0, 10);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `cendaro-respaldo-${payload.company.slug}-${dateStr}.xlsx`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+
+      toast.success("Respaldo integral Excel (.xlsx) descargado correctamente");
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : "No se pudo generar el respaldo integral",
+      );
+    } finally {
+      setExportingFullBackup(false);
+    }
+  };
+
   const toggleModule = (key: string) => {
     const nextEnabled = !modules[key];
     setModules((prev) => ({ ...prev, [key]: nextEnabled }));
@@ -342,7 +549,9 @@ export default function SettingsClient() {
         />
         <StatCard
           label="Plan del Workspace"
-          value={workspaceData?.plan ? workspaceData.plan.toUpperCase() : "PRO"}
+          value={
+            workspaceData?.plan ? workspaceData.plan.toUpperCase() : "STARTER"
+          }
           icon="Verified"
           tone="success"
           sub="Suscripción empresarial"
@@ -388,6 +597,15 @@ export default function SettingsClient() {
           </div>
 
           <div className="border-border flex flex-wrap items-center gap-3 border-t pt-3 sm:border-t-0 sm:pt-0">
+            {platformAccess?.isSuperAdmin ? (
+              <Link
+                href="/platform-admin"
+                className="border-border bg-primary text-primary-foreground hover:bg-primary/90 inline-flex h-8 items-center gap-1.5 border px-3 text-xs font-medium transition-colors"
+              >
+                <Icons.Policy className="size-3.5" />
+                Consola Super-Admin
+              </Link>
+            ) : null}
             <Link
               href="/settings/security"
               className="border-border bg-background hover:bg-muted/40 text-foreground inline-flex h-8 items-center gap-1.5 border px-3 text-xs font-medium transition-colors"
@@ -402,6 +620,36 @@ export default function SettingsClient() {
           </div>
         </div>
       )}
+
+      {/* Full Company Data Portability Card ("Sin permanencia" — Owner only) */}
+      {profile?.role === "owner" ? (
+        <div className="border-border bg-card flex flex-col gap-4 border p-5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="space-y-1">
+            <h2 className="text-foreground flex items-center gap-2 text-sm font-medium">
+              <Icons.Database className="text-primary size-4" />
+              Portabilidad Integral de Datos (Sin Permanencia · Excel .xlsx)
+            </h2>
+            <p className="text-muted-foreground max-w-2xl text-xs leading-relaxed">
+              Descarga en un solo archivo Excel tus 7 hojas maestras (Empresa,
+              Productos, Inventario, Clientes, Pedidos, Pagos y Cuentas por
+              Cobrar). La operación queda registrada en la bitácora de
+              auditoría.
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={exportingFullBackup}
+            onClick={() => void handleExportFullBackup()}
+            className="h-9 shrink-0 text-xs font-medium"
+          >
+            <Icons.Download className="mr-1.5 size-3.5" />
+            {exportingFullBackup
+              ? "Generando respaldo .xlsx…"
+              : "Descargar Respaldo Completo (.xlsx)"}
+          </Button>
+        </div>
+      ) : null}
 
       {/* Pending Invitations */}
       {pendingInvitations && pendingInvitations.length > 0 && (
@@ -453,6 +701,125 @@ export default function SettingsClient() {
               </div>
             ))}
           </div>
+        </div>
+      )}
+
+      {/* Plan Upgrade Request Card (Starter / Pro -> Commercial Upgrade) */}
+      {workspaceData?.plan !== "enterprise" && (
+        <div className="border-border bg-card border p-6">
+          <div className="border-border mb-4 flex flex-col gap-2 border-b pb-4 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className="text-foreground flex items-center gap-2 text-base font-medium">
+                <Icons.Verified className="text-primary size-4.5" />
+                Ampliar Plan Comercial (Pro / Empresa)
+              </h2>
+              <p className="text-muted-foreground mt-0.5 text-xs">
+                Solicita habilitar importaciones con IA, multi-almacén,
+                vendedores con comisiones y migración asistida desde Excel.
+              </p>
+            </div>
+            <StatusPill tone="default">
+              Plan actual: {(workspaceData?.plan ?? "starter").toUpperCase()}
+            </StatusPill>
+          </div>
+
+          {upgradeRequestedId ? (
+            <div className="border-border bg-background flex items-center gap-3 border p-4 text-xs">
+              <Icons.Check className="text-foreground size-4 shrink-0" />
+              <div>
+                <p className="text-foreground font-medium">
+                  Solicitud registrada correctamente
+                </p>
+                <p className="text-muted-foreground mt-0.5">
+                  Recibimos tu interés en actualizar el plan de esta empresa. Te
+                  contactaremos para coordinar la activación.
+                </p>
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
+              <div className="md:col-span-3">
+                <label
+                  htmlFor="upgrade-plan"
+                  className="text-muted-foreground mb-1.5 block text-xs"
+                >
+                  Plan solicitado
+                </label>
+                <select
+                  id="upgrade-plan"
+                  value={upgradeTargetPlan}
+                  onChange={(e) =>
+                    setUpgradeTargetPlan(e.target.value as "pro" | "enterprise")
+                  }
+                  className="border-input bg-background text-foreground flex h-10 w-full border px-3 text-xs"
+                >
+                  <option value="pro">Plan Pro (hasta 10 usuarios)</option>
+                  <option value="enterprise">
+                    Plan Empresa (usuarios y almacenes ilimitados)
+                  </option>
+                </select>
+              </div>
+
+              <div className="md:col-span-3">
+                <label
+                  htmlFor="upgrade-phone"
+                  className="text-muted-foreground mb-1.5 block text-xs"
+                >
+                  WhatsApp / Teléfono
+                </label>
+                <input
+                  id="upgrade-phone"
+                  type="tel"
+                  maxLength={40}
+                  value={upgradePhone}
+                  onChange={(e) => setUpgradePhone(e.target.value)}
+                  placeholder="0414-1234567"
+                  className="border-input bg-background text-foreground flex h-10 w-full border px-3 text-xs"
+                />
+              </div>
+
+              <div className="md:col-span-4">
+                <label
+                  htmlFor="upgrade-note"
+                  className="text-muted-foreground mb-1.5 block text-xs"
+                >
+                  Nota operativa (opcional)
+                </label>
+                <input
+                  id="upgrade-note"
+                  type="text"
+                  maxLength={500}
+                  value={upgradeNote}
+                  onChange={(e) => setUpgradeNote(e.target.value)}
+                  placeholder="Ej. Necesitamos 2 almacenes e importar catálogo"
+                  className="border-input bg-background text-foreground flex h-10 w-full border px-3 text-xs"
+                />
+              </div>
+
+              <div className="flex items-end md:col-span-2">
+                <Button
+                  type="button"
+                  disabled={requestPlanUpgradeMutation.isPending}
+                  onClick={() =>
+                    requestPlanUpgradeMutation.mutate({
+                      targetPlan: upgradeTargetPlan,
+                      ...(upgradePhone.trim()
+                        ? { phone: upgradePhone.trim() }
+                        : {}),
+                      ...(upgradeNote.trim()
+                        ? { message: upgradeNote.trim() }
+                        : {}),
+                    })
+                  }
+                  className="h-10 w-full text-xs font-medium"
+                >
+                  {requestPlanUpgradeMutation.isPending
+                    ? "Enviando…"
+                    : "Solicitar plan"}
+                </Button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

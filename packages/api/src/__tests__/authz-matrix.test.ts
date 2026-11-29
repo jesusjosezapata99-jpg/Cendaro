@@ -94,12 +94,14 @@ const NAV_TO_PERMISSION: Record<NavRoleRuleKey, [ErpModule, PermissionAction]> =
     catalogImport: ["catalog", "create"],
     createProduct: ["catalog", "create"],
     containers: ["containers", "read"],
+    documents: ["documents", "read"],
     inventory: ["inventory", "update"],
     payments: ["payments", "read"],
     accountsReceivable: ["receivables", "read"],
     cashClosure: ["cash_closure", "read"],
     rates: ["rates", "read"],
     marketplace: ["marketplace", "read"],
+    campaigns: ["campaigns", "read"],
     whatsapp: ["whatsapp", "read"],
     settings: ["settings", "read"],
     users: ["users", "update"],
@@ -137,14 +139,19 @@ describe("business decisions 2026-09-17", () => {
     ["vendor", "vendors", "approve", false],
     ["vendor", "receivables", "read", false],
     ["vendor", "inventory", "read", false],
-    // Marketing: Mercado Libre listings only
+    // Marketing: Mercado Libre listings + In-ERP Marketing Intelligence (campaigns), never raw orders/customers/AR
     ["marketing", "marketplace", "read", true],
     ["marketing", "marketplace", "update", true],
     ["marketing", "marketplace", "create", false],
+    ["marketing", "campaigns", "read", true],
+    ["marketing", "campaigns", "create", true],
+    ["marketing", "campaigns", "export", true],
+    ["marketing", "campaigns", "delete", false],
     ["marketing", "catalog", "read", true],
     ["marketing", "catalog", "update", false],
     ["marketing", "orders", "read", false],
     ["marketing", "customers", "read", false],
+    ["marketing", "receivables", "read", false],
     // Supervisor: no container release, repricing approval, audit or settings
     ["supervisor", "containers", "approve", false],
     ["supervisor", "containers", "update", true],
@@ -163,11 +170,11 @@ describe("business decisions 2026-09-17", () => {
   }
 });
 
-describe("matrix ↔ generated role_permission mirror (migration 012)", () => {
+describe("matrix ↔ generated role_permission mirror (migration 043)", () => {
   const sql = readFileSync(
     fileURLToPath(
       new URL(
-        "../../../db/migrations/012_authz_matrix_sync.sql",
+        "../../../db/migrations/043_authz_documents_and_campaigns_sync.sql",
         import.meta.url,
       ),
     ),

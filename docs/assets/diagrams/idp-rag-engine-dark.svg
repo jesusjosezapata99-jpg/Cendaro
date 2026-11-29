@@ -1,0 +1,287 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 824" width="100%" role="img" aria-label="Cendaro Universal IDP and Dual-Path Hybrid RAG Engine Architecture">
+  <defs>
+    <pattern id="grid-dark" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#1b1b1b"/>
+    </pattern>
+    <marker id="arr-dark" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#80807b"/>
+    </marker>
+    <marker id="arr-strong-dark" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#dcdcd7"/>
+    </marker>
+    <marker id="arr-blue-dark" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#5c9aff"/>
+    </marker>
+    <marker id="arr-green-dark" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#14d475"/>
+    </marker>
+  </defs>
+
+  <!-- Outer Canvas (0-Radius Cendaro Frame) -->
+  <rect x="0.5" y="0.5" width="1079" height="823" fill="#0c0c0c" stroke="#262626" stroke-width="1"/>
+  <rect x="1" y="1" width="1078" height="822" fill="url(#grid-dark)"/>
+
+  <!-- Top Header Bar -->
+  <rect x="1" y="1" width="1078" height="76" fill="#111111"/>
+  <line x1="1" y1="77" x2="1079" y2="77" stroke="#262626" stroke-width="1"/>
+  <text x="28" y="29" fill="#989893" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" font-weight="500" letter-spacing="1.2">CENDARO AI ARCHITECTURE · /DOCUMENTS &amp; /CONTAINERS</text>
+  <text x="28" y="55" fill="#f5f5f3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="19.5" font-weight="600">Universal IDP &amp; Dual-Path Hybrid RAG Engine</text>
+
+  <!-- Header KPI Pills (rounded-full) -->
+  
+    <rect x="556" y="25" width="156" height="26" rx="13" fill="#1e1e1e" stroke="#343434" stroke-width="1"/>
+    <text x="634" y="41.85" text-anchor="middle" fill="#d8d8d4" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" font-weight="500">13 Doc Types · ≤50 MB</text>
+  
+  
+    <rect x="720" y="25" width="168" height="26" rx="13" fill="#0d281b" stroke="#1b593a" stroke-width="1"/>
+    <text x="804" y="41.85" text-anchor="middle" fill="#14d475" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" font-weight="500">Recall@5 ≥0.92 · RRF</text>
+  
+  
+    <rect x="896" y="25" width="158" height="26" rx="13" fill="#122038" stroke="#25467a" stroke-width="1"/>
+    <text x="975" y="41.85" text-anchor="middle" fill="#5c9aff" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" font-weight="500">0% Cleartext PII</text>
+  
+
+  <!-- ===================================================================== -->
+  <!-- STAGE 01: PRIVATE INGESTION & MULTIMODAL EXTRACTION                   -->
+  <!-- ===================================================================== -->
+  
+    <rect x="24" y="94" width="1032" height="206" fill="#111111" stroke="#232323" stroke-width="1"/>
+    <rect x="24" y="94" width="4" height="206" fill="#5c9aff"/>
+    <rect x="40" y="106" width="26" height="20" fill="#f5f5f3"/>
+    <text x="53" y="120" text-anchor="middle" fill="#0c0c0c" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" font-weight="600">01</text>
+    <text x="76" y="120" fill="#f5f5f3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" letter-spacing="0.5">PRIVATE INGESTION &amp; MULTIMODAL EXTRACTION</text>
+    <text x="1040" y="120" text-anchor="end" fill="#989893" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" font-weight="400">Zero-Template VLM + Merged-Cell Spreadsheet Engine</text>
+    <line x1="40" y1="134" x2="1040" y2="134" stroke="#232323" stroke-width="1"/>
+  
+
+  <!-- Card 1.1: Private Signed Upload -->
+  <g transform="translate(40, 146)">
+    <rect width="210" height="138" fill="#161616" stroke="#2b2b2b" stroke-width="1"/>
+    <rect width="210" height="3" fill="#5c9aff"/>
+    <g transform="translate(12, 12)" stroke="#5c9aff" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter" fill="none"><path d="M3 2h8l5 5v11H3z"/><path d="M11 2v5h5"/><rect x="6" y="10.5" width="7" height="5"/></g>
+    <text x="38" y="27" fill="#f5f5f3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="14" font-weight="600">Signed Private Intake</text>
+    <text x="14" y="49" fill="#5c9aff" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" font-weight="500">workspace-documents ≤50MB</text>
+    <text x="14" y="71" fill="#cccbc6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12">• PDF, XLSX, XLS, CSV, Images</text>
+    <text x="14" y="90" fill="#cccbc6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12">• SSRF-proof URL check</text>
+    <text x="14" y="109" fill="#cccbc6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12">• SHA-256 content dedupe</text>
+    <text x="14" y="128" fill="#989893" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="10.5">13 canonical doc schemas</text>
+  </g>
+
+  <line x1="250" y1="215" x2="274" y2="215" stroke="#80807b" stroke-width="1.5" marker-end="url(#arr-dark)"/>
+
+  <!-- Card 1.2: Durable Queue -->
+  <g transform="translate(278, 146)">
+    <rect width="216" height="138" fill="#161616" stroke="#2b2b2b" stroke-width="1"/>
+    <rect width="216" height="3" fill="#14d475"/>
+    <g transform="translate(12, 12)" stroke="#14d475" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter" fill="none"><rect x="2" y="3" width="16" height="4"/><rect x="2" y="9" width="16" height="4"/><rect x="2" y="15" width="10" height="4"/><path d="M15 15l2 2 3-3.5"/></g>
+    <text x="38" y="27" fill="#f5f5f3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="14" font-weight="600">Durable Job Queue</text>
+    <text x="14" y="49" fill="#14d475" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" font-weight="500">FOR UPDATE SKIP LOCKED</text>
+    <text x="14" y="71" fill="#cccbc6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12">• Crash-safe retry &amp; leases</text>
+    <text x="14" y="90" fill="#cccbc6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12">• deferRlsTransaction = true</text>
+    
+    <rect x="14" y="104" width="188" height="22" rx="11" fill="#0d281b" stroke="#1b593a" stroke-width="1"/>
+    <text x="108" y="118.675" text-anchor="middle" fill="#14d475" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="10.5" font-weight="500">0 DB Conns Held on HTTP</text>
+  
+  </g>
+
+  <!-- Fork Arrows 1.2 -> 1.3A & 1.3B -->
+  <path d="M 494 215 L 510 215 L 510 178 L 526 178" fill="none" stroke="#5c9aff" stroke-width="1.5" marker-end="url(#arr-blue-dark)"/>
+  <path d="M 494 215 L 510 215 L 510 251 L 526 251" fill="none" stroke="#14d475" stroke-width="1.5" marker-end="url(#arr-green-dark)"/>
+
+  <!-- Card 1.3A: Multimodal VLM Parser -->
+  <g transform="translate(530, 146)">
+    <rect width="262" height="64" fill="#161616" stroke="#25467a" stroke-width="1"/>
+    
+    <rect x="10" y="9" width="48" height="20" rx="10" fill="#122038" stroke="#25467a" stroke-width="1"/>
+    <text x="34" y="22.5" text-anchor="middle" fill="#5c9aff" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="10" font-weight="500">VLM</text>
+  
+    <text x="66" y="23" fill="#f5f5f3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600">Hybrid PDF &amp; Vision Path</text>
+    <text x="12" y="42" fill="#cccbc6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.5">Scanned PDFs, B/Ls, DUAs &amp; photos</text>
+    <text x="12" y="57" fill="#989893" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="10.5">gemini-3.8-flash → flash-lite</text>
+  </g>
+
+  <!-- Card 1.3B: Excel !merges & Photo Unroller -->
+  <g transform="translate(530, 220)">
+    <rect width="262" height="64" fill="#161616" stroke="#1b593a" stroke-width="1"/>
+    
+    <rect x="10" y="9" width="54" height="20" rx="10" fill="#0d281b" stroke="#1b593a" stroke-width="1"/>
+    <text x="37" y="22.5" text-anchor="middle" fill="#14d475" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="10" font-weight="500">XLSX</text>
+  
+    <text x="72" y="23" fill="#f5f5f3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600">Merged-Sheet &amp; Photo Engine</text>
+    <text x="12" y="42" fill="#cccbc6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.5">Unrolls !merges + xl/drawings rows</text>
+    <text x="12" y="57" fill="#989893" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="10.5">0 ms cached supplier profiles</text>
+  </g>
+
+  <!-- Converge Arrows 1.3A & 1.3B -> 1.4 -->
+  <path d="M 792 178 L 808 178 L 808 215 L 822 215" fill="none" stroke="#80807b" stroke-width="1.5" marker-end="url(#arr-dark)"/>
+  <path d="M 792 251 L 808 251 L 808 215" fill="none" stroke="#80807b" stroke-width="1.5"/>
+
+  <!-- Card 1.4: FX Normalization & SKU Matcher -->
+  <g transform="translate(826, 146)">
+    <rect width="214" height="138" fill="#161616" stroke="#2b2b2b" stroke-width="1"/>
+    <rect width="214" height="3" fill="#ffd02b"/>
+    <g transform="translate(12, 12)" stroke="#ffd02b" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter" fill="none"><circle cx="10" cy="10" r="7.5"/><path d="M2.8 10h14.4"/><path d="M10 2.5c2.2 2.2 2.2 12.8 0 15"/><path d="M10 2.5c-2.2 2.2-2.2 12.8 0 15"/></g>
+    <text x="38" y="27" fill="#f5f5f3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="600">FX &amp; SKU Resolver</text>
+    <text x="14" y="49" fill="#ffd02b" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" font-weight="500">CNY · VES · EUR → USD</text>
+    <text x="14" y="71" fill="#cccbc6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12">• Exact roundMoney2 math</text>
+    <text x="14" y="90" fill="#cccbc6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12">• Trilingual SKU RRF match</text>
+    <text x="14" y="109" fill="#cccbc6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12">• Structure-aware chunker</text>
+    <text x="14" y="128" fill="#989893" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="10.5">ES · EN · ZH catalog vectors</text>
+  </g>
+
+  <!-- ===================================================================== -->
+  <!-- SECURITY BOUNDARY BAR BETWEEN STAGE 01 AND STAGE 02                   -->
+  <!-- ===================================================================== -->
+  <line x1="540" y1="300" x2="540" y2="312" stroke="#ffd02b" stroke-width="1.5"/>
+  <rect x="144" y="312" width="792" height="28" fill="#19150a" stroke="#5e4b14" stroke-width="1"/>
+  <g transform="translate(168, 316)" stroke="#ffd02b" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter" fill="none"><rect x="3" y="8" width="10" height="7.5"/><path d="M5.2 8V5.6a2.8 2.8 0 0 1 5.6 0V8"/></g>
+  <text x="190" y="330" fill="#ffd02b" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.5" font-weight="600">PRE-WIRE ZERO-PII BOUNDARY · Scrubs SENIAT RIF, IBAN, Cards &amp; FOB Costs Before Any External AI Call</text>
+  <line x1="540" y1="340" x2="540" y2="354" stroke="#ffd02b" stroke-width="1.5" marker-end="url(#arr-strong-dark)"/>
+
+  <!-- ===================================================================== -->
+  <!-- STAGE 02: CRYPTOGRAPHIC PII VAULT & DUAL-STORE INDEXING               -->
+  <!-- ===================================================================== -->
+  
+    <rect x="24" y="356" width="1032" height="182" fill="#111111" stroke="#232323" stroke-width="1"/>
+    <rect x="24" y="356" width="4" height="182" fill="#ffd02b"/>
+    <rect x="40" y="368" width="26" height="20" fill="#f5f5f3"/>
+    <text x="53" y="382" text-anchor="middle" fill="#0c0c0c" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" font-weight="600">02</text>
+    <text x="76" y="382" fill="#f5f5f3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" letter-spacing="0.5">CRYPTOGRAPHIC PII VAULT &amp; DUAL-STORE POSTGRESQL INDEXING</text>
+    <text x="1040" y="382" text-anchor="end" fill="#989893" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" font-weight="400">HKDF-SHA256 Tokenization + Hybrid Vector/SQL Persistence</text>
+    <line x1="40" y1="396" x2="1040" y2="396" stroke="#232323" stroke-width="1"/>
+  
+
+  <!-- Card 2.1: HKDF AES-256-GCM PII Vault -->
+  <g transform="translate(40, 408)">
+    <rect width="302" height="116" fill="#161616" stroke="#683614" stroke-width="1"/>
+    <rect width="302" height="3" fill="#ff8533"/>
+    <g transform="translate(12, 10)" stroke="#ff8533" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter" fill="none"><path d="M10 2L3 5v5c0 4.5 3 7.8 7 9 4-1.2 7-4.5 7-9V5l-7-3z"/><circle cx="10" cy="9.5" r="1.8"/><path d="M10 11.3v2.7"/></g>
+    <text x="38" y="25" fill="#f5f5f3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="14" font-weight="600">Per-Tenant Cryptographic Vault</text>
+    <text x="14" y="45" fill="#ff8533" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" font-weight="500">HKDF-SHA256 · AES-256-GCM (rag_pii_vault)</text>
+    <text x="14" y="67" fill="#cccbc6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12">• Fiscal/Bank → &lt;PII_RIF_hmac&gt; surrogates</text>
+    <text x="14" y="86" fill="#cccbc6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12">• FOB/Margins → &lt;CONF_COST_uuid&gt; tokens</text>
+    <text x="14" y="105" fill="#989893" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="10.5">12B IV · 16B Auth Tag · GDPR crypto-shred</text>
+  </g>
+
+  <line x1="342" y1="466" x2="368" y2="466" stroke="#80807b" stroke-width="1.5" marker-end="url(#arr-dark)"/>
+
+  <!-- Card 2.2: Contextualizer & 100:1 Batch Embeddings -->
+  <g transform="translate(372, 408)">
+    <rect width="306" height="116" fill="#161616" stroke="#2b2b2b" stroke-width="1"/>
+    <rect width="306" height="3" fill="#5c9aff"/>
+    <g transform="translate(12, 10)" stroke="#5c9aff" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter" fill="none"><circle cx="5" cy="5" r="2.2"/><circle cx="15" cy="5" r="2.2"/><circle cx="10" cy="15" r="2.2"/><line x1="7" y1="5.8" x2="13" y2="5.8"/><line x1="6.2" y1="7" x2="9" y2="13"/><line x1="13.8" y1="7" x2="11" y2="13"/></g>
+    <text x="38" y="25" fill="#f5f5f3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="14" font-weight="600">Contextual Batch Indexer</text>
+    <text x="14" y="45" fill="#5c9aff" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" font-weight="500">gemini-embedding-001 · 1536d L2 Norm</text>
+    <text x="14" y="67" fill="#cccbc6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12">• Situational header context on narrative docs</text>
+    <text x="14" y="86" fill="#cccbc6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12">• 100:1 batching + intra-batch SHA dedupe</text>
+    <text x="14" y="105" fill="#989893" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="10.5">RETRIEVAL_DOCUMENT · Fail-closed dim check</text>
+  </g>
+
+  <!-- Fork Arrows 2.2 -> Dual Store 2.3A & 2.3B -->
+  <path d="M 678 466 L 694 466 L 694 436 L 710 436" fill="none" stroke="#5c9aff" stroke-width="1.5" marker-end="url(#arr-blue-dark)"/>
+  <path d="M 678 466 L 694 466 L 694 496 L 710 496" fill="none" stroke="#14d475" stroke-width="1.5" marker-end="url(#arr-green-dark)"/>
+
+  <!-- Card 2.3A: Hybrid Chunk Store -->
+  <g transform="translate(714, 408)">
+    <rect width="326" height="54" fill="#1c1c1c" stroke="#25467a" stroke-width="1"/>
+    
+    <rect x="10" y="8" width="76" height="19" rx="9.5" fill="#122038" stroke="#25467a" stroke-width="1"/>
+    <text x="48" y="20.825" text-anchor="middle" fill="#5c9aff" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="9.5" font-weight="500">VECTOR+FTS</text>
+  
+    <text x="94" y="22" fill="#f5f5f3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="600">rag_document_chunks</text>
+    <text x="12" y="42" fill="#cccbc6" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="10.5">halfvec(1536) HNSW (-50% RAM) + search_tsv GIN</text>
+  </g>
+
+  <!-- Card 2.3B: Relational Item Store -->
+  <g transform="translate(714, 470)">
+    <rect width="326" height="54" fill="#1c1c1c" stroke="#1b593a" stroke-width="1"/>
+    
+    <rect x="10" y="8" width="76" height="19" rx="9.5" fill="#0d281b" stroke="#1b593a" stroke-width="1"/>
+    <text x="48" y="20.825" text-anchor="middle" fill="#14d475" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="9.5" font-weight="500">EXACT SQL</text>
+  
+    <text x="94" y="22" fill="#f5f5f3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="600">rag_document_items</text>
+    <text x="12" y="42" fill="#cccbc6" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="10.5">Numeric qty · cartons · kg · cbm · total_usd</text>
+  </g>
+
+  <!-- Transition Stage 02 -> Stage 03 -->
+  <line x1="877" y1="538" x2="877" y2="558" stroke="#dcdcd7" stroke-width="1.5" marker-end="url(#arr-strong-dark)"/>
+  <line x1="200" y1="538" x2="200" y2="558" stroke="#dcdcd7" stroke-width="1.5" marker-end="url(#arr-strong-dark)"/>
+
+  <!-- ===================================================================== -->
+  <!-- STAGE 03: ADAPTIVE DUAL-PATH RETRIEVAL & SPOTLIGHTED Q&A              -->
+  <!-- ===================================================================== -->
+  
+    <rect x="24" y="560" width="1032" height="240" fill="#111111" stroke="#232323" stroke-width="1"/>
+    <rect x="24" y="560" width="4" height="240" fill="#14d475"/>
+    <rect x="40" y="572" width="26" height="20" fill="#f5f5f3"/>
+    <text x="53" y="586" text-anchor="middle" fill="#0c0c0c" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" font-weight="600">03</text>
+    <text x="76" y="586" fill="#f5f5f3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" letter-spacing="0.5">ADAPTIVE DUAL-PATH RETRIEVAL &amp; SPOTLIGHTED GROUNDED Q&amp;A</text>
+    <text x="1040" y="586" text-anchor="end" fill="#989893" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" font-weight="400">60–100% Fewer Routine API Calls · Zero Arithmetic Hallucination</text>
+    <line x1="40" y1="600" x2="1040" y2="600" stroke="#232323" stroke-width="1"/>
+  
+
+  <!-- Card 3.1: Input Shield & Tenant L1 Cache -->
+  <g transform="translate(40, 612)">
+    <rect width="232" height="172" fill="#161616" stroke="#2b2b2b" stroke-width="1"/>
+    <rect width="232" height="3" fill="#5c9aff"/>
+    <g transform="translate(12, 11)" stroke="#5c9aff" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter" fill="none"><path d="M10 2L3 5v5c0 4.5 3 7.8 7 9 4-1.2 7-4.5 7-9V5l-7-3z"/><path d="M7 9h6M8.2 12h3.6"/></g>
+    <text x="38" y="26" fill="#f5f5f3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="14" font-weight="600">Input Guard &amp; L1 Cache</text>
+    <text x="14" y="47" fill="#5c9aff" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" font-weight="500">NFKC · Plane-14 Strip · MED-01</text>
+    <text x="14" y="70" fill="#cccbc6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12">• Blocks ES/EN prompt injection</text>
+    <text x="14" y="90" fill="#cccbc6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12">• Tenant-keyed L1 LRU cache</text>
+    <text x="14" y="110" fill="#cccbc6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12">• Single-Flight query coalescing</text>
+    
+    <rect x="14" y="134" width="204" height="23" rx="11.5" fill="#122038" stroke="#25467a" stroke-width="1"/>
+    <text x="116" y="149.175" text-anchor="middle" fill="#5c9aff" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="10.5" font-weight="500">Instant 0-Token Cache Hits</text>
+  
+  </g>
+
+  <!-- Fork Arrows 3.1 -> 3.2A (SQL) & 3.2B (Hybrid RRF) -->
+  <path d="M 272 698 L 290 698 L 290 651 L 308 651" fill="none" stroke="#14d475" stroke-width="1.5" marker-end="url(#arr-green-dark)"/>
+  <path d="M 272 698 L 290 698 L 290 743 L 308 743" fill="none" stroke="#5c9aff" stroke-width="1.5" marker-end="url(#arr-blue-dark)"/>
+
+  <!-- Card 3.2A: Quantitative SQL Fast-Path -->
+  <g transform="translate(312, 612)">
+    <rect width="414" height="78" fill="#161616" stroke="#1b593a" stroke-width="1"/>
+    
+    <rect x="12" y="11" width="98" height="20" rx="10" fill="#0d281b" stroke="#1b593a" stroke-width="1"/>
+    <text x="61" y="24.325" text-anchor="middle" fill="#14d475" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="9.5" font-weight="500">SQL FAST-PATH</text>
+  
+    <text x="118" y="25" fill="#f5f5f3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="600">Exact Quantitative Aggregation</text>
+    <text x="12" y="48" fill="#cccbc6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12">Deterministic SUM / COUNT / AVG + roundMoney2 over 500+ rows</text>
+    <text x="12" y="67" fill="#14d475" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="10.5">Pure totals bypass LLM math → 0 API calls · 0 float drift</text>
+  </g>
+
+  <!-- Card 3.2B: Hybrid RRF k=60 + Confidence-Gated Reranker -->
+  <g transform="translate(312, 702)">
+    <rect width="414" height="82" fill="#161616" stroke="#25467a" stroke-width="1"/>
+    
+    <rect x="12" y="11" width="98" height="20" rx="10" fill="#122038" stroke="#25467a" stroke-width="1"/>
+    <text x="61" y="24.325" text-anchor="middle" fill="#5c9aff" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="9.5" font-weight="500">RRF k=60 + GATE</text>
+  
+    <text x="118" y="25" fill="#f5f5f3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="600">Trilingual Hybrid Search &amp; Stage-2 Reranker</text>
+    <text x="12" y="48" fill="#cccbc6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12">Merges ES/EN/ZH vectors + exact SKU/BL FTS (FORCE RLS)</text>
+    <text x="12" y="68" fill="#ffd02b" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="10.5">Clear winner: &lt;0.2ms (0 LLM calls) · Tie: flash-lite Top-35</text>
+  </g>
+
+  <!-- Converge Arrows 3.2A & 3.2B -> 3.3 -->
+  <path d="M 726 651 L 744 651 L 744 698 L 760 698" fill="none" stroke="#dcdcd7" stroke-width="1.5" marker-end="url(#arr-strong-dark)"/>
+  <path d="M 726 743 L 744 743 L 744 698" fill="none" stroke="#dcdcd7" stroke-width="1.5"/>
+
+  <!-- Card 3.3: Spotlighted Synthesis, Role Rehydration & DLP -->
+  <g transform="translate(764, 612)">
+    <rect width="276" height="172" fill="#1c1c1c" stroke="#3d3d3d" stroke-width="1.2"/>
+    <rect width="276" height="3" fill="#14d475"/>
+    <g transform="translate(12, 11)" stroke="#14d475" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter" fill="none"><rect x="3" y="2.5" width="14" height="15"/><path d="M6.5 7h7M6.5 10.5h4.5"/><path d="M11.5 13.5l1.6 1.6 3-3.2"/></g>
+    <text x="38" y="26" fill="#f5f5f3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="14" font-weight="600">Spotlighted Synthesis</text>
+    <text x="14" y="47" fill="#14d475" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" font-weight="500">128-Bit Nonce · zod/v4 · Output DLP</text>
+    <text x="14" y="69" fill="#cccbc6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12">• Nonced &lt;DATA_BOUNDARY&gt; tags</text>
+    <text x="14" y="88" fill="#cccbc6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12">• Role-gated vault rehydration</text>
+    <text x="14" y="107" fill="#cccbc6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12">• 0% FOB leak to sales/marketing</text>
+    <text x="14" y="126" fill="#cccbc6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12">• WORM SHA-256 rag_audit_log</text>
+    
+    <rect x="14" y="138" width="248" height="22" rx="11" fill="#0d281b" stroke="#1b593a" stroke-width="1"/>
+    <text x="138" y="152.675" text-anchor="middle" fill="#14d475" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="10.5" font-weight="500">Clickable Citations + Exact Totals</text>
+  
+  </g>
+</svg>

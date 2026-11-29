@@ -23,6 +23,7 @@ import { can } from "@cendaro/validators";
 
 import type { createTRPCContext, UserRole } from "../trpc";
 import type { LedgerSnapshot } from "./inventory-import-plan";
+import { syncWorkspaceProductEmbeddings } from "../services/rag/product-matcher";
 import {
   createTRPCRouter,
   HEAVY_STATEMENT_TIMEOUT_MS,
@@ -689,6 +690,37 @@ export const inventoryImportRouter = createTRPCRouter({
         },
       });
 
+      if (plan.committed > 0) {
+        const movementSample = plan.movements
+          .slice(0, 80)
+          .map(
+            (m, i) =>
+              `${i + 1}. SKU: ${m.sku} | Delta: ${m.delta > 0 ? `+${m.delta}` : m.delta}`,
+          )
+          .join("\n");
+        ctx.afterCommit.push(async (poolDb) => {
+          try {
+            const { ingestRawDocument } = await import("../services/rag");
+            await ingestRawDocument(
+              {
+                db: poolDb,
+                workspace: { workspaceId },
+                user: { id: ctx.user.id },
+              },
+              {
+                documentType: "inventory_sheet",
+                documentNumber: `INV-${input.mode.toUpperCase()}-${auditLogId.slice(0, 8)}`,
+                title: `Hoja de Inventario (${input.mode}) — ${input.filename}`,
+                fileName: input.filename,
+                rawText: `Importación de Inventario (${input.mode})\nArchivo: ${input.filename}\nAlmacén ID: ${input.warehouseId}\nFilas aplicadas: ${plan.committed} | Delta neto: ${plan.totalDelta}\n\n${movementSample}`,
+              },
+            );
+          } catch {
+            // Non-blocking background RAG indexing
+          }
+        });
+      }
+
       return {
         committed: plan.committed,
         skipped: plan.skipped,
@@ -848,6 +880,14 @@ export const inventoryImportRouter = createTRPCRouter({
           ...summary,
         },
       });
+
+      if (summary.productsCreated > 0) {
+        ctx.afterCommit.push(async (poolDb) => {
+          await syncWorkspaceProductEmbeddings(poolDb, workspaceId, {
+            maxBatchLimit: 300,
+          });
+        });
+      }
 
       return { ...summary, errors, auditLogId };
     }),

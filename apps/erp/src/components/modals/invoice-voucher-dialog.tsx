@@ -118,12 +118,6 @@ export function InvoiceVoucherDialog({
     ? getStatus("order", order.status)
     : { label: "—", tone: "neutral" as const };
 
-  const handlePrint = () => {
-    if (typeof window !== "undefined") {
-      window.print();
-    }
-  };
-
   return (
     <SheetModal
       open={open}
@@ -463,13 +457,23 @@ export function InvoiceVoucherDialog({
                     : "Emitir Factura Interna"}
                 </Button>
               ) : null}
-              <Button
-                variant="outline"
-                onClick={handlePrint}
-                className="min-h-10 text-xs"
-              >
-                <Icons.ReceiptLong className="size-4" />
-                Imprimir Comprobante
+              <Button variant="outline" asChild className="min-h-10 text-xs">
+                <Link
+                  href={`/print/order/${order.id}?format=pos80`}
+                  onClick={onClose}
+                >
+                  <Icons.Receipt className="size-4" />
+                  Ticket 80mm
+                </Link>
+              </Button>
+              <Button variant="outline" asChild className="min-h-10 text-xs">
+                <Link
+                  href={`/print/order/${order.id}?format=letter`}
+                  onClick={onClose}
+                >
+                  <Icons.ReceiptLong className="size-4" />
+                  Imprimir Carta
+                </Link>
               </Button>
               <Button variant="outline" asChild className="min-h-10 text-xs">
                 <Link href={`/orders/${order.id}`}>

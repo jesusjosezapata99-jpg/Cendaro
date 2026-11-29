@@ -35,9 +35,9 @@
 
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
-import { z } from "zod/v4";
 
 import { createSupabaseServerClient } from "@cendaro/auth/server";
+import { unifiedLoginSchema } from "@cendaro/validators";
 
 import { env } from "~/env";
 import { getClientIp } from "~/lib/client-ip";
@@ -49,6 +49,7 @@ import {
   recordFailure,
 } from "~/lib/rate-limit";
 import { readBodyWithByteLimit } from "~/lib/request-body-limit";
+import { isTrustedOrigin } from "~/lib/trusted-origin";
 import { verifyTurnstileToken } from "~/lib/turnstile";
 
 // ── Constants ────────────────────────────────────────────────────────────────
@@ -103,18 +104,6 @@ const AUTH_SECURITY_HEADERS = {
   "X-Frame-Options": "DENY",
 } as const;
 
-// ── Schema ───────────────────────────────────────────────────────────────────
-
-const loginSchema = z.object({
-  username: z
-    .string()
-    .min(1, "Campo requerido")
-    .max(64, "Demasiado largo")
-    .trim(),
-  password: z.string().min(6, "Campo requerido").max(256, "Demasiado largo"),
-  captchaToken: z.string().max(2048).optional(),
-});
-
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
 /**
@@ -163,12 +152,19 @@ const DUMMY_EMAIL = "no-reply.devnull@cendaro.internal.invalid";
 // ── Route handler ────────────────────────────────────────────────────────────
 
 export async function POST(request: Request) {
-  // ── Step 1: Content-Type guard ──────────────────────────────────────────
+  // ── Step 1: Content-Type & CSRF Origin guard ────────────────────────────
   const contentType = request.headers.get("content-type") ?? "";
   if (!contentType.includes("application/json")) {
     return NextResponse.json(
       { error: "Tipo de contenido inválido" },
       { status: 415, headers: AUTH_SECURITY_HEADERS },
+    );
+  }
+
+  if (!isTrustedOrigin(request.headers, request.url)) {
+    return NextResponse.json(
+      { error: "Solicitud no autorizada" },
+      { status: 403, headers: AUTH_SECURITY_HEADERS },
     );
   }
 
@@ -206,13 +202,20 @@ export async function POST(request: Request) {
     return authFailureResponse();
   }
 
-  const parsed = loginSchema.safeParse(rawBody);
+  const parsed = unifiedLoginSchema.safeParse(rawBody);
   if (!parsed.success) {
     return authFailureResponse();
   }
 
-  const { username, password, captchaToken } = parsed.data;
-  const normalizedUsername = username.toLowerCase();
+  const { password, captchaToken } = parsed.data;
+  const normalizedUsername = (
+    parsed.data.identifier ??
+    parsed.data.username ??
+    ""
+  )
+    .trim()
+    .toLowerCase();
+  const isEmailIdentifier = normalizedUsername.includes("@");
 
   // ── Step 4b: Cloudflare Turnstile CAPTCHA verification (F9.1) ───────────
   const captchaResult = await verifyTurnstileToken(
@@ -276,26 +279,28 @@ export async function POST(request: Request) {
     );
   }
 
-  // ── Step 8: Username → email + role lookup ──────────────────────────────
+  // ── Step 8: Identifier (email OR username) → email + status lookup ──────
   const { createClient } = await import("@supabase/supabase-js");
   const admin = createClient(supabaseUrl, serviceKey);
 
+  const lookupColumn = isEmailIdentifier ? "email" : "username";
   const { data: profile, error: profileError } = await admin
     .from("user_profile")
-    .select("email, role")
-    .eq("username", normalizedUsername)
-    .single<{ email: string; role: string }>();
+    .select("email, role, status")
+    .eq(lookupColumn, normalizedUsername)
+    .single<{ email: string; role: string; status?: string }>();
+
+  const isProfileInactive =
+    profile?.status !== undefined && profile.status !== "active";
 
   // ── Step 9: Constant-time authentication ───────────────────────────────
   //
-  // Whether username exists or not, we ALWAYS call signInWithPassword.
+  // Whether identifier exists or not, we ALWAYS call signInWithPassword.
   // This ensures the response time is identical in both cases (~200ms),
   // eliminating the timing oracle (V-02).
   //
-  // If username was not found → use DUMMY_EMAIL (guaranteed to fail auth)
-  // If username was found     → use the real email
-  //
-  const emailToUse = profileError ? DUMMY_EMAIL : profile.email;
+  const emailToUse =
+    profileError || isProfileInactive ? DUMMY_EMAIL : profile.email;
 
   const cookieStore = await cookies();
   const supabase = createSupabaseServerClient(
@@ -311,7 +316,7 @@ export async function POST(request: Request) {
     });
 
   // ── Step 10: Handle failures with failure accounting ───────────────────
-  if (profileError || authError) {
+  if (profileError || isProfileInactive || authError) {
     // Failures are counted per username+IP, the same pair the lockout uses,
     // so failures coming from elsewhere never lock this person out.
     const failureKey = `failures:user:${normalizedUsername}:ip:${ip}`;

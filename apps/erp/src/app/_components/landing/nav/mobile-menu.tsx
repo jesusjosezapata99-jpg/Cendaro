@@ -129,34 +129,44 @@ export function MobileMenu({
                     ))}
                   </nav>
                   <div className="mt-auto flex flex-col gap-3">
-                    {requestHref ? (
-                      <a
-                        href={requestHref}
-                        onClick={close}
-                        {...(requestIsWhatsApp
-                          ? { target: "_blank", rel: "noopener noreferrer" }
-                          : {})}
-                        className={cn(
-                          buttonVariants({ size: "lg" }),
-                          "h-12 w-full",
-                        )}
-                      >
-                        Solicitar acceso
-                      </a>
-                    ) : null}
                     <Link
-                      href="/login"
+                      href="/register?plan=starter"
                       onClick={close}
                       className={cn(
-                        buttonVariants({
-                          variant: requestHref ? "outline" : "default",
-                          size: "lg",
-                        }),
+                        buttonVariants({ size: "lg" }),
                         "h-12 w-full",
                       )}
                     >
+                      Crear cuenta Starter
+                    </Link>
+                    <Link
+                      href="/contacto?origen=Men%C3%BA"
+                      onClick={close}
+                      className={cn(
+                        buttonVariants({ variant: "outline", size: "lg" }),
+                        "h-12 w-full",
+                      )}
+                    >
+                      Hablar con ventas
+                    </Link>
+                    <Link
+                      href="/login"
+                      onClick={close}
+                      className="text-muted-foreground hover:text-foreground py-2 text-center text-sm underline underline-offset-4"
+                    >
                       Iniciar sesión
                     </Link>
+                    {requestHref && requestIsWhatsApp ? (
+                      <a
+                        href={requestHref}
+                        onClick={close}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-muted-foreground hover:text-foreground text-center text-xs underline underline-offset-4"
+                      >
+                        Escribir por WhatsApp
+                      </a>
+                    ) : null}
                   </div>
                 </m.div>
               ) : null}

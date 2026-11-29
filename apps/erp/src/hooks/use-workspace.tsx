@@ -36,6 +36,12 @@ function setWorkspaceCookie(id: string) {
   document.cookie = `${COOKIE_NAME}=${id}; path=/; max-age=${COOKIE_MAX_AGE}; SameSite=Lax`;
 }
 
+/** Clear workspace ID cookie on logout or stale membership eviction */
+function clearWorkspaceCookie() {
+  if (typeof document === "undefined") return;
+  document.cookie = `${COOKIE_NAME}=; path=/; max-age=0; SameSite=Lax`;
+}
+
 /** Read workspace ID from cookie — validates UUID format */
 function readWorkspaceCookie(): string | null {
   if (typeof document === "undefined") return null;
@@ -50,6 +56,8 @@ export interface WorkspaceContext {
   workspaceId: string | null;
   /** Switch to a different workspace */
   switchWorkspace: (workspaceId: string) => void;
+  /** Clear stale or revoked workspace selection */
+  clearWorkspace: () => void;
   /** Whether a workspace is selected and ready for queries */
   isReady: boolean;
 }
@@ -57,6 +65,9 @@ export interface WorkspaceContext {
 const Ctx = createContext<WorkspaceContext>({
   workspaceId: null,
   switchWorkspace: () => {
+    /* noop — overridden by provider */
+  },
+  clearWorkspace: () => {
     /* noop — overridden by provider */
   },
   isReady: false,
@@ -108,13 +119,23 @@ export function WorkspaceProvider({
     [queryClient],
   );
 
+  const clearWorkspace = useCallback(() => {
+    if (typeof window !== "undefined") {
+      localStorage.removeItem(STORAGE_KEY);
+    }
+    clearWorkspaceCookie();
+    setWorkspaceId(null);
+    queryClient.clear();
+  }, [queryClient]);
+
   const value = useMemo<WorkspaceContext>(
     () => ({
       workspaceId,
       switchWorkspace,
+      clearWorkspace,
       isReady: isValidUuid(workspaceId),
     }),
-    [workspaceId, switchWorkspace],
+    [workspaceId, switchWorkspace, clearWorkspace],
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

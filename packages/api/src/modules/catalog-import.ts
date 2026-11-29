@@ -25,6 +25,11 @@ import {
 
 import type { createTRPCContext } from "../trpc";
 import {
+  convertImportAmountToUsd,
+  resolveWorkspaceImportRates,
+} from "../services/ai/import-currency";
+import { syncWorkspaceProductEmbeddings } from "../services/rag/product-matcher";
+import {
   createTRPCRouter,
   HEAVY_STATEMENT_TIMEOUT_MS,
   wsPermissionProcedure,
@@ -79,6 +84,8 @@ export const catalogImportCreateSchema = z.object({
   rows: z.array(catalogImportRowSchema).min(1).max(10000),
   idempotencyKey: z.string().uuid(),
   defaultWarehouseId: z.string().uuid().optional(),
+  sourceCurrency: z.enum(["USD", "CNY", "EUR", "VES"]).default("USD"),
+  exchangeRateOverride: z.number().positive().optional(),
 });
 
 export const catalogImportResultSchema = z.object({
@@ -340,6 +347,41 @@ export const catalogImportRouter = createTRPCRouter({
           );
       }
 
+      // Resolve multi-currency conversion to USD when supplier sheet is in CNY / VES / EUR
+      const normalizedRows =
+        input.sourceCurrency !== "USD"
+          ? await (async () => {
+              const rates = await resolveWorkspaceImportRates(
+                ctx.db,
+                ctx.workspace.workspaceId,
+              );
+              return input.rows.map((r) => {
+                if (r.cost === undefined) return r;
+                const conv = convertImportAmountToUsd(
+                  r.cost,
+                  input.sourceCurrency,
+                  rates,
+                  input.exchangeRateOverride,
+                );
+                return {
+                  ...r,
+                  cost: conv.amountUsd ?? r.cost,
+                };
+              });
+            })()
+          : input.rows;
+
+      const sessionMeta: Record<string, unknown> = {};
+      if (input.defaultWarehouseId) {
+        sessionMeta.defaultWarehouseId = input.defaultWarehouseId;
+      }
+      if (input.sourceCurrency !== "USD") {
+        sessionMeta.sourceCurrency = input.sourceCurrency;
+        if (input.exchangeRateOverride) {
+          sessionMeta.exchangeRateOverride = input.exchangeRateOverride;
+        }
+      }
+
       // Create session
       const [session] = await ctx.db
         .insert(ImportSession)
@@ -349,11 +391,9 @@ export const catalogImportRouter = createTRPCRouter({
           type: "catalog",
           status: "pending",
           filename: input.filename,
-          totalRows: input.rows.length,
+          totalRows: normalizedRows.length,
           idempotencyKey: input.idempotencyKey,
-          metadata: input.defaultWarehouseId
-            ? { defaultWarehouseId: input.defaultWarehouseId }
-            : null,
+          metadata: Object.keys(sessionMeta).length > 0 ? sessionMeta : null,
         })
         .returning({ id: ImportSession.id });
 
@@ -364,10 +404,10 @@ export const catalogImportRouter = createTRPCRouter({
         });
       }
 
-      // Insert rows in batches of 100
-      const BATCH_SIZE = 100;
-      for (let i = 0; i < input.rows.length; i += BATCH_SIZE) {
-        const batch = input.rows.slice(i, i + BATCH_SIZE);
+      // Insert rows in batches of 250
+      const BATCH_SIZE = 250;
+      for (let i = 0; i < normalizedRows.length; i += BATCH_SIZE) {
+        const batch = normalizedRows.slice(i, i + BATCH_SIZE);
         await ctx.db.insert(ImportSessionRow).values(
           batch.map((row, batchIdx) => ({
             workspaceId: ctx.workspace.workspaceId,
@@ -519,7 +559,18 @@ export const catalogImportRouter = createTRPCRouter({
       let validRows = 0;
       let errorRows = 0;
 
-      // Process each row
+      const stagedUpdates: {
+        id: string;
+        status: "valid" | "warning" | "error";
+        action: "insert" | "update" | "skip" | null;
+        normalizedData: RawRowData;
+        resolvedCategoryId: string | null;
+        resolvedBrandId: string | null;
+        resolvedProductId: string | null;
+        errors: { code: string; message: string }[] | null;
+      }[] = [];
+
+      // Process each row in memory, then flush in 500-row SQL batches (eliminating 5,000 N+1 queries)
       for (const row of sessionRows) {
         const rawData = row.rawData as RawRowData;
         const sku = String(rawData.sku ?? "")
@@ -602,7 +653,6 @@ export const catalogImportRouter = createTRPCRouter({
               // Mark for fuzzy matching
               if (!unresolvedSet.has(categoryRaw.toLowerCase())) {
                 unresolvedSet.add(categoryRaw.toLowerCase());
-                // Will be populated after batch fuzzy query
                 unresolvedCategories.push({
                   rawCategory: categoryRaw,
                   suggestedNewName: null,
@@ -618,23 +668,73 @@ export const catalogImportRouter = createTRPCRouter({
           }
         }
 
-        // Update the row
         const newStatus = status === "error" ? "error" : status;
         if (newStatus === "error") errorRows++;
         else validRows++;
 
-        await ctx.db
-          .update(ImportSessionRow)
-          .set({
-            status: newStatus,
-            action: action ?? undefined,
-            normalizedData: rawData,
-            resolvedCategoryId: resolvedCategoryId ?? null,
-            resolvedBrandId: resolvedBrandId ?? null,
-            resolvedProductId: resolvedProductId ?? null,
-            errors: rowErrors.length > 0 ? rowErrors : null,
-          })
-          .where(eq(ImportSessionRow.id, row.id));
+        stagedUpdates.push({
+          id: row.id,
+          status: newStatus,
+          action,
+          normalizedData: rawData,
+          resolvedCategoryId: resolvedCategoryId ?? null,
+          resolvedBrandId: resolvedBrandId ?? null,
+          resolvedProductId: resolvedProductId ?? null,
+          errors: rowErrors.length > 0 ? rowErrors : null,
+        });
+      }
+
+      if (stagedUpdates.length <= 50) {
+        for (const u of stagedUpdates) {
+          await ctx.db
+            .update(ImportSessionRow)
+            .set({
+              status: u.status,
+              action: u.action ?? undefined,
+              normalizedData: u.normalizedData,
+              resolvedCategoryId: u.resolvedCategoryId,
+              resolvedBrandId: u.resolvedBrandId,
+              resolvedProductId: u.resolvedProductId,
+              errors: u.errors,
+            })
+            .where(eq(ImportSessionRow.id, u.id));
+        }
+      } else {
+        const VALIDATE_BATCH = 500;
+        for (let i = 0; i < stagedUpdates.length; i += VALIDATE_BATCH) {
+          const slice = stagedUpdates.slice(i, i + VALIDATE_BATCH);
+          const payloadJson = JSON.stringify(
+            slice.map((u) => ({
+              id: u.id,
+              status: u.status,
+              action: u.action,
+              normalizedData: u.normalizedData,
+              resolvedCategoryId: u.resolvedCategoryId,
+              resolvedBrandId: u.resolvedBrandId,
+              resolvedProductId: u.resolvedProductId,
+              errors: u.errors,
+            })),
+          );
+          await ctx.db.execute(sql`
+            UPDATE public.import_session_row AS r
+            SET status = (v.elem->>'status')::public.import_row_status,
+                action = CASE
+                  WHEN v.elem->>'action' IS NULL THEN NULL
+                  ELSE (v.elem->>'action')::public.import_row_action
+                END,
+                normalized_data = v.elem->'normalizedData',
+                resolved_category_id = NULLIF(v.elem->>'resolvedCategoryId', '')::uuid,
+                resolved_brand_id = NULLIF(v.elem->>'resolvedBrandId', '')::uuid,
+                resolved_product_id = NULLIF(v.elem->>'resolvedProductId', '')::uuid,
+                errors = CASE
+                  WHEN jsonb_typeof(v.elem->'errors') = 'null' THEN NULL
+                  ELSE v.elem->'errors'
+                END
+            FROM jsonb_array_elements(${payloadJson}::jsonb) AS v(elem)
+            WHERE r.id = (v.elem->>'id')::uuid
+              AND r.workspace_id = ${ctx.workspace.workspaceId}::uuid
+          `);
+        }
       }
 
       // Build a map of product names per unresolved raw category (from this import batch)
@@ -1351,58 +1451,123 @@ export const catalogImportRouter = createTRPCRouter({
         userId: ctx.user.id,
       };
 
-      for (const row of rowsToCommit) {
-        const rawData = row.rawData as RawRowData;
-        const sku = String(rawData.sku ?? "")
-          .trim()
-          .toUpperCase();
-        const name = String(rawData.name ?? "").trim();
-        const rowNumber = Number(rawData.rowNumber ?? row.rowIndex + 2);
+      // Commit in 250-row chunk savepoints (25x fewer round-trips on 5,000-row files);
+      // if a chunk hits a row-level DB error, fall back to per-row savepoints for that chunk
+      // so failing rows are isolated cleanly without aborting the surrounding transaction.
+      const COMMIT_CHUNK_SIZE = 250;
+      for (
+        let start = 0;
+        start < rowsToCommit.length;
+        start += COMMIT_CHUNK_SIZE
+      ) {
+        const chunk = rowsToCommit.slice(start, start + COMMIT_CHUNK_SIZE);
+        let chunkOutcomes: (RowOutcome | "error")[] | null;
 
-        let outcome: RowOutcome | "error";
         try {
-          // Savepoint: a failing row is rolled back on its own and the
-          // transaction stays usable for the rest of the file.
-          outcome = await ctx.db.transaction((sp) =>
-            commitCatalogRow(
-              sp as unknown as typeof ctx.db,
-              actor,
-              row,
-              defaultWarehouseId,
-            ),
-          );
-        } catch (error) {
-          ctx.log.warn("catalog import row failed", { rowNumber, sku }, error);
-          outcome = "error";
+          chunkOutcomes = await ctx.db.transaction(async (sp) => {
+            const localOutcomes: RowOutcome[] = [];
+            for (const row of chunk) {
+              const out = await commitCatalogRow(
+                sp as unknown as typeof ctx.db,
+                actor,
+                row,
+                defaultWarehouseId,
+              );
+              localOutcomes.push(out);
+            }
+            return localOutcomes;
+          });
+        } catch {
+          chunkOutcomes = null;
         }
 
-        if (outcome === "inserted") {
-          inserted++;
-        } else if (outcome === "updated") {
-          updated++;
-        } else if (outcome === "skipped") {
-          skipped++;
-        } else {
-          failed++;
-          errors.push(
-            outcome === "failed"
-              ? {
-                  rowNumber,
-                  sku,
-                  code: "PRODUCT_CREATE_FAILED",
-                  message: `No se pudo crear el producto "${name}"`,
-                }
-              : {
-                  rowNumber,
-                  sku,
-                  code: "COMMIT_ERROR",
-                  message: "Error al escribir en la base de datos",
-                },
-          );
-          await ctx.db
-            .update(ImportSessionRow)
-            .set({ status: "failed" })
-            .where(eq(ImportSessionRow.id, row.id));
+        if (chunkOutcomes) {
+          for (let j = 0; j < chunk.length; j++) {
+            const row = chunk[j];
+            const outcome = chunkOutcomes[j];
+            if (!row || !outcome) continue;
+            if (outcome === "inserted") inserted++;
+            else if (outcome === "updated") updated++;
+            else if (outcome === "skipped") skipped++;
+            else {
+              const rawData = row.rawData as RawRowData;
+              const sku = String(rawData.sku ?? "")
+                .trim()
+                .toUpperCase();
+              const name = String(rawData.name ?? "").trim();
+              const rowNumber = Number(rawData.rowNumber ?? row.rowIndex + 2);
+              failed++;
+              errors.push({
+                rowNumber,
+                sku,
+                code: "PRODUCT_CREATE_FAILED",
+                message: `No se pudo crear el producto "${name}"`,
+              });
+              await ctx.db
+                .update(ImportSessionRow)
+                .set({ status: "failed" })
+                .where(eq(ImportSessionRow.id, row.id));
+            }
+          }
+          continue;
+        }
+
+        // Chunk rolled back due to a failing row — replay row-by-row with savepoint isolation
+        for (const row of chunk) {
+          const rawData = row.rawData as RawRowData;
+          const sku = String(rawData.sku ?? "")
+            .trim()
+            .toUpperCase();
+          const name = String(rawData.name ?? "").trim();
+          const rowNumber = Number(rawData.rowNumber ?? row.rowIndex + 2);
+
+          let outcome: RowOutcome | "error";
+          try {
+            outcome = await ctx.db.transaction((sp) =>
+              commitCatalogRow(
+                sp as unknown as typeof ctx.db,
+                actor,
+                row,
+                defaultWarehouseId,
+              ),
+            );
+          } catch (error) {
+            ctx.log.warn(
+              "catalog import row failed",
+              { rowNumber, sku },
+              error,
+            );
+            outcome = "error";
+          }
+
+          if (outcome === "inserted") {
+            inserted++;
+          } else if (outcome === "updated") {
+            updated++;
+          } else if (outcome === "skipped") {
+            skipped++;
+          } else {
+            failed++;
+            errors.push(
+              outcome === "failed"
+                ? {
+                    rowNumber,
+                    sku,
+                    code: "PRODUCT_CREATE_FAILED",
+                    message: `No se pudo crear el producto "${name}"`,
+                  }
+                : {
+                    rowNumber,
+                    sku,
+                    code: "COMMIT_ERROR",
+                    message: "Error al escribir en la base de datos",
+                  },
+            );
+            await ctx.db
+              .update(ImportSessionRow)
+              .set({ status: "failed" })
+              .where(eq(ImportSessionRow.id, row.id));
+          }
         }
       }
 
@@ -1437,6 +1602,16 @@ export const catalogImportRouter = createTRPCRouter({
           failed,
         },
       });
+
+      if (inserted > 0 || updated > 0) {
+        ctx.afterCommit.push(async (poolDb) => {
+          await syncWorkspaceProductEmbeddings(
+            poolDb,
+            ctx.workspace.workspaceId,
+            { maxBatchLimit: 300 },
+          );
+        });
+      }
 
       return {
         inserted,
