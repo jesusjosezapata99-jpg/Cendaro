@@ -27,7 +27,7 @@
     "@trpc/server": "catalog:",
     "drizzle-orm": "catalog:",
     "pg": "catalog:",
-    "superjson": "2.2.6",
+    "superjson": "2.2.7",
     "zod": "catalog:"
   },
   "devDependencies": {
