@@ -33,8 +33,14 @@ jobs:
     steps:
       - name: Require the connection secret
         run: |
+          setup_doc="scripts/checks/prod/README.md"
           if [ -z "$PRODUCTION_MONITOR_URL" ]; then
-            echo "::error::Set the PRODUCTION_MONITOR_URL secret; see docs/runbooks/release-and-migrations.md"
+            echo "::error title=PRODUCTION_MONITOR_URL is not set::Add the monitor_reader connection string as a repository secret. Setup steps: $setup_doc"
+            exit 1
+          fi
+          # Only the read-only role may run these checks; never a privileged connection string.
+          if ! printf '%s' "$PRODUCTION_MONITOR_URL" | grep -Eq '^postgres(ql)?://monitor_reader(\.[A-Za-z0-9_-]+)?[:@]'; then
+            echo "::error title=PRODUCTION_MONITOR_URL must use monitor_reader::The secret must connect as monitor_reader (or monitor_reader.<project-ref> on the Supabase pooler). Setup steps: $setup_doc"
             exit 1
           fi
 
