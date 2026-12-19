@@ -71,7 +71,7 @@
       "ws": "^8.21.0",
       "js-yaml": "^4.3.1",
       "@humanfs/node": "^0.16.8",
-      "vite": "^7.3.7",
+      "vite": "^7.3.8",
       "@vitest/mocker": ">=4.1.12",
       "source-map-js": ">=1.2.2",
       "smol-toml": ">=1.9.1",
