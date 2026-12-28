@@ -44,8 +44,11 @@ Use the session pooler string from Supabase → Connect, with the user set to
 `monitor_reader.<project-ref>`:
 
 ```text
-postgresql://monitor_reader.<project-ref>:<password>@<pooler-host>:5432/postgres?sslmode=require
+postgresql://monitor_reader.<project-ref>:<password>@<pooler-host>:5432/postgres?uselibpqcompat=true&sslmode=require
 ```
+
+(`uselibpqcompat=true&sslmode=require` keeps standard libpq `require` TLS
+semantics in `pg` / `pg-connection-string` against the Supabase Supavisor CA chain.)
 
 The workflow refuses any connection string whose user is not `monitor_reader`, so a
 privileged URL cannot end up in CI by mistake.

@@ -57,33 +57,6 @@
     ]
   },
   "prettier": "@cendaro/prettier-config",
-  "pnpm": {
-    "overrides": {
-      "handlebars": "^4.7.9",
-      "flatted": "^3.4.2",
-      "picomatch": "^4.0.4",
-      "brace-expansion": ">=5.0.12 <6.0.0",
-      "yaml": "^2.8.3",
-      "tmp": "^0.2.6",
-      "esbuild": "^0.25.0",
-      "postcss": ">=8.5.12 <9.0.0",
-      "lodash": "^4.18.0",
-      "ws": "^8.21.0",
-      "js-yaml": "^4.3.1",
-      "@humanfs/node": "^0.16.8",
-      "vite": "^7.3.8",
-      "@vitest/mocker": ">=4.1.12",
-      "source-map-js": ">=1.2.2",
-      "smol-toml": ">=1.9.1",
-      "fast-uri": ">=3.1.9",
-      "zod": ">=4.6.7",
-      "baseline-browser-mapping": ">=2.11.0",
-      "glob@>=9.0.0 <14.0.6": "^14.0.6",
-      "minimatch@>=10.0.0 <11.0.8": "^11.0.8",
-      "cross-spawn@>=7.0.0 <7.1.1": "^7.1.1",
-      "terser@>=5.0.0 <5.51.3": "^5.51.4"
-    }
-  },
   "license": "AGPL-3.0",
   "author": "Cendaro",
   "repository": {
