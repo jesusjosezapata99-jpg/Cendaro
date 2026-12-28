@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: true
 
 # Least privilege for GITHUB_TOKEN (internal plan F10.1).
-# Actions are pinned by commit SHA; Dependabot (github-actions) bumps them.
+# Actions are pinned by commit SHA for supply-chain immutability.
 permissions:
   contents: read
 
